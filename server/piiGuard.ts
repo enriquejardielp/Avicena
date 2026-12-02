@@ -26,6 +26,12 @@ export interface PiiScanResult {
   categories: PiiCategory[];
   labels: string[];
   findings: PiiFinding[];
+  locations?: string[];
+}
+
+export interface PiiScanOptions {
+  /** Whether to flag 3 consecutive capitalized words without explicit name prefix/context (default true for free-text notes, false for structured metadata). */
+  includeUnlabeledNameHeuristic?: boolean;
 }
 
 const DNI_LETTERS = "TRWAGMYFPDXBNJZSQVHLCKE";
@@ -204,6 +210,123 @@ const NON_NAME_CLINICAL_TERMS = new Set([
   "hospitalización",
   "diabetes",
   "prueba",
+  "pruebas",
+  "indice",
+  "índice",
+  "masa",
+  "corporal",
+  "tasa",
+  "filtrado",
+  "glomerular",
+  "escala",
+  "coma",
+  "glasgow",
+  "hospitalario",
+  "hospitalaria",
+  "universitaria",
+  "sanitario",
+  "sanitaria",
+  "nacional",
+  "español",
+  "española",
+  "registro",
+  "base",
+  "protocolo",
+  "terapia",
+  "pronostico",
+  "pronóstico",
+  "vascular",
+  "cerebral",
+  "isquemico",
+  "isquémico",
+  "isquemica",
+  "isquémica",
+  "hemorragico",
+  "hemorrágico",
+  "obstructiva",
+  "pulmonar",
+  "epoc",
+  "hepatico",
+  "hepático",
+  "hepatica",
+  "hepática",
+  "severo",
+  "severa",
+  "moderado",
+  "moderada",
+  "leve",
+  "terminal",
+  "lesion",
+  "lesión",
+  "disfuncion",
+  "disfunción",
+  "fraccion",
+  "fracción",
+  "eyeccion",
+  "eyección",
+  "ventriculo",
+  "ventrículo",
+  "izquierdo",
+  "izquierda",
+  "derecho",
+  "derecha",
+  "bloqueo",
+  "rama",
+  "completo",
+  "completa",
+  "parcial",
+  "primario",
+  "primaria",
+  "secundario",
+  "secundaria",
+  "basal",
+  "final",
+  "global",
+  "total",
+  "serico",
+  "sérico",
+  "serica",
+  "sérica",
+  "plasmatico",
+  "plasmático",
+  "libre",
+  "progresion",
+  "progresión",
+  "recidiva",
+  "reingreso",
+  "complicacion",
+  "complicación",
+  "complicaciones",
+  "evento",
+  "eventos",
+  "adverso",
+  "adversos",
+  "grave",
+  "graves",
+  "metabolico",
+  "metabólico",
+  "cuidados",
+  "intensivos",
+  "uci",
+  "planta",
+  "ambulatorio",
+  "ambulatoria",
+  "externa",
+  "externas",
+  "grupos",
+  "cohortes",
+  "pacientes",
+  "sujetos",
+  "casos",
+  "controles",
+  "analisis",
+  "análisis",
+  "estadistico",
+  "estadístico",
+  "variable",
+  "variables",
+  "puntuacion",
+  "puntuación",
 ]);
 
 function pushMatch(
@@ -248,7 +371,8 @@ function areCapitalizedNameWords(words: string[]): boolean {
   return !cleanWords.some((w) => NON_NAME_CLINICAL_TERMS.has(w.toLowerCase()));
 }
 
-export function scanForPii(text: string): PiiScanResult {
+export function scanForPii(text: string, options?: PiiScanOptions): PiiScanResult {
+  const includeUnlabeledNameHeuristic = options?.includeUnlabeledNameHeuristic ?? true;
   const findings: PiiFinding[] = [];
   if (!text || !text.trim()) {
     return {
@@ -358,14 +482,16 @@ export function scanForPii(text: string): PiiScanResult {
       return areCapitalizedNameWords(parts.slice(skip));
     }
   );
-  collectRegex(
-    text,
-    /\b[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]{2,24}\s+[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]{2,24}\s+[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]{2,24}\b/g,
-    "nombre_propio",
-    "medium",
-    findings,
-    (m) => areCapitalizedNameWords(m.split(/\s+/))
-  );
+  if (includeUnlabeledNameHeuristic) {
+    collectRegex(
+      text,
+      /\b[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]{2,24}\s+[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]{2,24}\s+[A-ZÁÉÍÓÚÜÑ][a-záéíóúüñ]{2,24}\b/g,
+      "nombre_propio",
+      "medium",
+      findings,
+      (m) => areCapitalizedNameWords(m.split(/\s+/))
+    );
+  }
 
   const highRiskCount = findings.filter((f) => f.severity === "high").length;
   const mediumRiskCount = findings.filter((f) => f.severity === "medium").length;
@@ -430,34 +556,67 @@ export function isLikelyIdentifierVariable(name: string, label?: string): boolea
   return false;
 }
 
+function mergeMetadataScans(entries: Array<{ location: string; text: string }>): PiiScanResult {
+  const findings: PiiFinding[] = [];
+  const locations = new Set<string>();
+  const categoriesSet = new Set<PiiCategory>();
+
+  for (const entry of entries) {
+    if (!entry.text || !entry.text.trim()) continue;
+    const res = scanForPii(entry.text, { includeUnlabeledNameHeuristic: false });
+    if (res.hasPii) {
+      locations.add(entry.location);
+      for (const c of res.categories) categoriesSet.add(c);
+      for (const f of res.findings) findings.push(f);
+    }
+  }
+
+  const categories = Array.from(categoriesSet);
+  return {
+    hasPii: findings.length > 0,
+    highRiskCount: findings.filter((f) => f.severity === "high").length,
+    mediumRiskCount: findings.filter((f) => f.severity === "medium").length,
+    categories,
+    labels: categories.map((c) => CATEGORY_LABEL[c]),
+    findings,
+    locations: Array.from(locations),
+  };
+}
+
 export function scanDatasetMetadataForPii(dataset: Dataset): PiiScanResult {
-  const snippets: string[] = [dataset.name];
+  const entries: Array<{ location: string; text: string }> = [
+    { location: "nombre de la base de datos", text: dataset.name },
+  ];
   for (const v of dataset.variables as Variable[]) {
     if (isLikelyIdentifierVariable(v.name, v.label)) continue;
-    snippets.push(v.name);
-    if (v.label) snippets.push(v.label);
-    if (Array.isArray(v.levels)) {
+    entries.push({ location: `variable «${v.name}»`, text: v.name });
+    if (v.label) entries.push({ location: `etiqueta de «${v.name}»`, text: v.label });
+    const levelsSentToAi = v.type === "categorical" || v.type === "binary" || v.type === "ordinal";
+    if (levelsSentToAi && Array.isArray(v.levels)) {
       for (const lv of v.levels.slice(0, 50)) {
-        snippets.push(String(lv));
+        entries.push({ location: `niveles de «${v.name}»`, text: String(lv) });
       }
     }
   }
-  return scanForPii(snippets.join(" · "));
+  return mergeMetadataScans(entries);
 }
 
 export function scanFormMetadataForPii(formName: string, fields: FormField[]): PiiScanResult {
-  const snippets: string[] = [formName];
+  const entries: Array<{ location: string; text: string }> = [
+    { location: "nombre del formulario", text: formName },
+  ];
   for (const f of fields) {
     if (isLikelyIdentifierVariable(f.name, f.label)) continue;
-    snippets.push(f.name, f.label);
-    if (f.help) snippets.push(f.help);
+    entries.push({ location: `campo «${f.name}»`, text: f.name });
+    if (f.label) entries.push({ location: `etiqueta de «${f.name}»`, text: f.label });
+    if (f.help) entries.push({ location: `ayuda de «${f.name}»`, text: f.help });
     if (Array.isArray(f.choices)) {
       for (const ch of f.choices.slice(0, 50)) {
-        snippets.push(String(ch));
+        entries.push({ location: `opciones de «${f.name}»`, text: String(ch) });
       }
     }
   }
-  return scanForPii(snippets.join(" · "));
+  return mergeMetadataScans(entries);
 }
 
 export function sanitizeCsvCell(val: Cell): Cell {

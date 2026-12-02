@@ -6,6 +6,7 @@ import Papa from "papaparse";
 import * as XLSX from "xlsx";
 import { z } from "zod";
 import { VALID_TEST_NAMES } from "../shared/analysisSpec.ts";
+import { CohortPreparationSpecSchema } from "../shared/cohortPrep.ts";
 import type {
   Cell,
   ChatMessage,
@@ -100,6 +101,7 @@ const analyzeSchema = z.object({
   rows: z.array(z.record(z.string(), cellSchema)).max(50000),
   test: z.enum(VALID_TESTS),
   params: z.record(z.string(), z.unknown()).default({}),
+  prep: CohortPreparationSpecSchema.optional(),
   options: z
     .object({
       seed: z.number().int().min(0).max(2_147_483_647).optional(),
@@ -580,7 +582,7 @@ export function createApiRouter(deps?: ApiRouterDeps): express.Router {
       return;
     }
 
-    const { projectId, dataset, rows, test, params, options } = parsedBody.data;
+    const { projectId, dataset, rows, test, params, prep, options } = parsedBody.data;
     if (dataset.project_id !== projectId) {
       res.status(403).json({
         code: "PROJECT_MISMATCH",
@@ -603,6 +605,7 @@ export function createApiRouter(deps?: ApiRouterDeps): express.Router {
         rows: rows as Record<string, Cell>[],
         variables: dataset.variables,
         params,
+        prep,
         specOptions: options,
       });
       logSecurityEvent("info", "analysis_executed", {
@@ -611,7 +614,9 @@ export function createApiRouter(deps?: ApiRouterDeps): express.Router {
         projectId,
         datasetId: dataset.id,
         test,
-        rowCount: rows.length,
+        rowCount: envelope.eligibleRows,
+        totalRowCount: envelope.totalRows,
+        prepApplied: Boolean(prep && (prep.filters.length || prep.derived.length)),
         engine: envelope.result.provenance?.engine ?? "unknown",
         verifiedByLibrary: envelope.result.provenance?.verified_by_library ?? false,
         specHash: envelope.specHash,
@@ -766,6 +771,7 @@ export function createApiRouter(deps?: ApiRouterDeps): express.Router {
         projectId,
         datasetId: dataset.id,
         hasAnalysis: Boolean(outcome.analysis),
+        analysisStepsCount: outcome.analyses?.length ?? (outcome.analysis ? 1 : 0),
         actorUid: req.verifiedUser!.uid,
         role: verifiedCtx.role,
       });
@@ -777,6 +783,7 @@ export function createApiRouter(deps?: ApiRouterDeps): express.Router {
         role: "assistant",
         content: outcome.content,
         analysis: outcome.analysis,
+        analyses: outcome.analyses?.length ? outcome.analyses : outcome.analysis ? [outcome.analysis] : [],
         created_at: nowIso(),
       };
 

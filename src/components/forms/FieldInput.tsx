@@ -34,8 +34,13 @@ export function FieldInput({ field, value, onChange, disabled, aiFilled }: Field
         <div className="flex flex-wrap items-center gap-2">
           <label className="text-sm font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">
             {field.label}
-            {field.required && <span className="ml-1 text-rose-600 dark:text-rose-400">*</span>}
+            {field.required && !field.calculated && <span className="ml-1 text-rose-600 dark:text-rose-400">*</span>}
           </label>
+          {field.calculated && (
+            <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+              · Calculado automáticamente
+            </span>
+          )}
           {aiFilled && (
             <span className="text-[11px] font-medium text-[#0071E3] dark:text-[#0A84FF]">
               · Autocompletado · Revisar
@@ -76,7 +81,9 @@ export function FieldInput({ field, value, onChange, disabled, aiFilled }: Field
             max={field.max ?? undefined}
             value={value === null || value === undefined ? "" : String(value)}
             onChange={(e) => onChange(e.target.value === "" ? "" : e.target.value)}
-            disabled={disabled}
+            disabled={disabled || Boolean(field.calculated)}
+            readOnly={Boolean(field.calculated)}
+            placeholder={field.calculated ? "Se calcula automáticamente…" : undefined}
             className={cn(baseInputClass, "font-mono tabular-nums", field.unit && "pr-16")}
             data-testid={`field-${field.name}`}
           />

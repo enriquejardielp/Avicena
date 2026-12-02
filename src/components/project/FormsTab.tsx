@@ -1,8 +1,9 @@
-import { ClipboardList, FilePlus2, Pencil, Trash2 } from "lucide-react";
+import { ClipboardList, Download, FilePlus2, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { errMsg } from "../../lib/api.ts";
 import { useAuth } from "../../lib/AuthContext.tsx";
 import { deleteForm } from "../../lib/firestoreDb.ts";
+import { buildCrfDataDictionaryCsv, downloadTextFile } from "../../lib/manuscriptExport.ts";
 import { Link } from "../../lib/router.tsx";
 import type { Dataset, Form } from "../../lib/types.ts";
 
@@ -124,6 +125,22 @@ export function FormsTab({ projectId, forms, datasets, canEdit, onChanged }: For
                     <ClipboardList className="h-3.5 w-3.5" />
                     Capturar paciente
                   </Link>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const csv = buildCrfDataDictionaryCsv(f);
+                      const slug = f.name.replace(/[^a-zA-Z0-9_-]+/g, "_").toLowerCase();
+                      downloadTextFile(csv, `diccionario_${slug || f.id}.csv`, "text/csv;charset=utf-8");
+                      toast.success("Diccionario de variables CRF descargado (.csv).");
+                    }}
+                    data-testid={`export-dict-${f.id}`}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-white px-3.5 py-2 text-xs font-medium text-[#1D1D1F] transition hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
+                    title="Exportar libro de códigos y reglas del CRF para ética o publicación"
+                  >
+                    <Download className="h-3.5 w-3.5 text-[#6E6E73] dark:text-[#98989D]" />
+                    Diccionario (.csv)
+                  </button>
 
                 {canEdit && (
                   <>

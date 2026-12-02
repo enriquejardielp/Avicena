@@ -1,0 +1,437 @@
+import type { Cell, FormField, RecordOut } from "../src/lib/types.ts";
+
+function isEmptyVal(v: unknown): boolean {
+  if (v === null || v === undefined) return true;
+  if (typeof v === "string") return v.trim() === "";
+  if (Array.isArray(v)) return v.length === 0;
+  return false;
+}
+
+function toNum(v: unknown): number | null {
+  if (v === null || v === undefined || v === "" || typeof v === "boolean") return null;
+  const n = typeof v === "number" ? v : Number(String(v).replace(",", ".").trim());
+  return Number.isFinite(n) ? n : null;
+}
+
+function normalizeComparableText(v: unknown): string {
+  if (v === null || v === undefined) return "";
+  if (typeof v === "boolean") return v ? "1" : "0";
+  if (Array.isArray(v)) return v.map((x) => String(x).trim()).join(", ").toLowerCase();
+  return String(v).trim().toLowerCase();
+}
+
+function roundCalc(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+export function isCrfFieldVisible(field: FormField, values: Record<string, unknown>): boolean {
+  const rule = field.visible_when;
+  if (!rule || !rule.field) return true;
+  const raw = values[rule.field];
+
+  if (rule.op === "empty") return isEmptyVal(raw);
+  if (rule.op === "not_empty") return !isEmptyVal(raw);
+  if (isEmptyVal(raw)) return false;
+
+  const numA = toNum(raw);
+  const numTarget =
+    typeof rule.value === "number"
+      ? rule.value
+      : Number(String(rule.value ?? "").replace(",", ".").trim());
+
+  const textA = normalizeComparableText(raw);
+  const textTarget = normalizeComparableText(rule.value ?? "");
+
+  // Support human-friendly Sí/No matching against yesno fields stored as 1/0
+  const matchesYesNo = (a: string, b: string) => {
+    const yesSet = new Set(["1", "sí", "si", "true"]);
+    const noSet = new Set(["0", "no", "false"]);
+    if (yesSet.has(a) && yesSet.has(b)) return true;
+    if (noSet.has(a) && noSet.has(b)) return true;
+    return false;
+  };
+
+  switch (rule.op) {
+    case "eq":
+      if (numA !== null && Number.isFinite(numTarget) && String(rule.value ?? "").trim() !== "") {
+        return numA === numTarget;
+      }
+      return textA === textTarget || matchesYesNo(textA, textTarget);
+    case "neq":
+      if (numA !== null && Number.isFinite(numTarget) && String(rule.value ?? "").trim() !== "") {
+        return numA !== numTarget;
+      }
+      return textA !== textTarget && !matchesYesNo(textA, textTarget);
+    case "gt":
+      return numA !== null && Number.isFinite(numTarget) && numA > numTarget;
+    case "gte":
+      return numA !== null && Number.isFinite(numTarget) && numA >= numTarget;
+    case "lt":
+      return numA !== null && Number.isFinite(numTarget) && numA < numTarget;
+    case "lte":
+      return numA !== null && Number.isFinite(numTarget) && numA <= numTarget;
+    default:
+      return true;
+  }
+}
+
+export function computeCrfCalculatedValues(
+  fields: FormField[],
+  values: Record<string, unknown>
+): Record<string, unknown> {
+  const next = { ...values };
+  for (const field of fields) {
+    const calc = field.calculated;
+    if (!calc || !calc.leftVar) continue;
+    if (!isCrfFieldVisible(field, next)) {
+      next[field.name] = null;
+      continue;
+    }
+
+    if (calc.kind === "bmi") {
+      const weight = toNum(next[calc.leftVar]);
+      const heightRaw = toNum(calc.rightVar ? next[calc.rightVar] : undefined);
+      if (weight !== null && weight > 0 && heightRaw !== null && heightRaw > 0) {
+        const hm = heightRaw > 3 ? heightRaw / 100 : heightRaw;
+        next[field.name] = hm > 0.2 ? roundCalc(weight / (hm * hm)) : null;
+      } else {
+        next[field.name] = null;
+      }
+    } else if (calc.kind === "arithmetic") {
+      const a = toNum(next[calc.leftVar]);
+      const b =
+        calc.rightType === "const"
+          ? (typeof calc.rightConst === "number" && Number.isFinite(calc.rightConst) ? calc.rightConst : null)
+          : toNum(calc.rightVar ? next[calc.rightVar] : undefined);
+      if (a === null || b === null || !Number.isFinite(b)) {
+        next[field.name] = null;
+        continue;
+      }
+      const op = calc.op ?? "/";
+      let out: number | null = null;
+      if (op === "+") out = a + b;
+      else if (op === "-") out = a - b;
+      else if (op === "*") out = a * b;
+      else if (op === "/") out = b !== 0 ? a / b : null;
+      next[field.name] = out !== null && Number.isFinite(out) ? roundCalc(out) : null;
+    }
+  }
+  return next;
+}
+
+export interface CrfCrossCheckViolation {
+  field: string;
+  otherField: string;
+  message: string;
+}
+
+function isIsoDateLike(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const s = v.trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+}
+
+export function evaluateCrfCrossChecks(
+  fields: FormField[],
+  values: Record<string, unknown>
+): CrfCrossCheckViolation[] {
+  const violations: CrfCrossCheckViolation[] = [];
+  for (const field of fields) {
+    const check = field.cross_check;
+    if (!check || !check.otherField) continue;
+    if (!isCrfFieldVisible(field, values)) continue;
+
+    const aRaw = values[field.name];
+    const bRaw = values[check.otherField];
+    if (isEmptyVal(aRaw) || isEmptyVal(bRaw)) continue;
+
+    const dateA = isIsoDateLike(aRaw);
+    const dateB = isIsoDateLike(bRaw);
+    let ok = true;
+
+    if (dateA && dateB) {
+      if (check.op === ">") ok = dateA > dateB;
+      else if (check.op === ">=") ok = dateA >= dateB;
+      else if (check.op === "<") ok = dateA < dateB;
+      else if (check.op === "<=") ok = dateA <= dateB;
+      else if (check.op === "!=") ok = dateA !== dateB;
+    } else {
+      const numA = toNum(aRaw);
+      const numB = toNum(bRaw);
+      if (numA !== null && numB !== null) {
+        if (check.op === ">") ok = numA > numB;
+        else if (check.op === ">=") ok = numA >= numB;
+        else if (check.op === "<") ok = numA < numB;
+        else if (check.op === "<=") ok = numA <= numB;
+        else if (check.op === "!=") ok = numA !== numB;
+      } else if (check.op === "!=") {
+        ok = normalizeComparableText(aRaw) !== normalizeComparableText(bRaw);
+      }
+    }
+
+    if (!ok) {
+      const otherLabel = fields.find((f) => f.name === check.otherField)?.label || check.otherField;
+      violations.push({
+        field: field.name,
+        otherField: check.otherField,
+        message: check.message?.trim() || `«${field.label}» debe cumplir (${check.op}) respecto a «${otherLabel}».`,
+      });
+    }
+  }
+  return violations;
+}
+
+export const DEFAULT_VISIT_CHOICES = [
+  "Basal (Día 0)",
+  "Mes 1 (Día 30)",
+  "Mes 3 (Día 90)",
+  "Mes 6 (Día 180)",
+  "Mes 12 (Día 365)",
+  "Visita no programada",
+] as const;
+
+export const DEFAULT_VISIT_WINDOWS: Record<string, { targetDay: number; toleranceDays: number }> = {
+  "Basal (Día 0)": { targetDay: 0, toleranceDays: 0 },
+  "Mes 1 (Día 30)": { targetDay: 30, toleranceDays: 7 },
+  "Mes 3 (Día 90)": { targetDay: 90, toleranceDays: 14 },
+  "Mes 6 (Día 180)": { targetDay: 180, toleranceDays: 14 },
+  "Mes 12 (Día 365)": { targetDay: 365, toleranceDays: 30 },
+};
+
+export interface VisitWindowAssessment {
+  visitLabel: string;
+  visitDate: string | null;
+  baselineDate: string | null;
+  actualDay: number | null;
+  targetDay: number | null;
+  toleranceDays: number | null;
+  status: "en_ventana" | "fuera_de_ventana" | "sin_referencia";
+  detail: string;
+}
+
+export function evaluateVisitWindow(
+  visitLabel: string,
+  visitDate: string | null,
+  baselineDate: string | null,
+  customWindows?: Record<string, { targetDay: number; toleranceDays: number }> | null
+): VisitWindowAssessment {
+  const windows = customWindows && Object.keys(customWindows).length ? customWindows : DEFAULT_VISIT_WINDOWS;
+  const spec = windows[visitLabel];
+  if (!spec || !visitDate || !baselineDate) {
+    return {
+      visitLabel,
+      visitDate,
+      baselineDate,
+      actualDay: null,
+      targetDay: spec ? spec.targetDay : null,
+      toleranceDays: spec ? spec.toleranceDays : null,
+      status: "sin_referencia",
+      detail: spec ? `Objetivo protocolo: día ${spec.targetDay} (±${spec.toleranceDays} d)` : "Visita sin ventana fija",
+    };
+  }
+
+  const tVisit = Date.parse(`${visitDate}T00:00:00Z`);
+  const tBase = Date.parse(`${baselineDate}T00:00:00Z`);
+  if (!Number.isFinite(tVisit) || !Number.isFinite(tBase)) {
+    return {
+      visitLabel,
+      visitDate,
+      baselineDate,
+      actualDay: null,
+      targetDay: spec.targetDay,
+      toleranceDays: spec.toleranceDays,
+      status: "sin_referencia",
+      detail: "Fecha inválida para cálculo de ventana",
+    };
+  }
+
+  const actualDay = Math.round((tVisit - tBase) / 86400000);
+  const diff = Math.abs(actualDay - spec.targetDay);
+  const inWindow = diff <= spec.toleranceDays;
+  return {
+    visitLabel,
+    visitDate,
+    baselineDate,
+    actualDay,
+    targetDay: spec.targetDay,
+    toleranceDays: spec.toleranceDays,
+    status: inWindow ? "en_ventana" : "fuera_de_ventana",
+    detail: inWindow
+      ? `Día ${actualDay} (en ventana ${spec.targetDay} ± ${spec.toleranceDays} d)`
+      : `Día ${actualDay} — fuera de ventana (objetivo ${spec.targetDay} ± ${spec.toleranceDays} d)`,
+  };
+}
+
+export interface SubjectTimelineSummary {
+  subjectPseudoId: string;
+  baselineDate: string | null;
+  visits: Array<{
+    recordId: string;
+    visitLabel: string;
+    visitDate: string | null;
+    status: RecordOut["status"];
+    assessment: VisitWindowAssessment;
+  }>;
+}
+
+export function buildLongitudinalTimelines(
+  records: RecordOut[],
+  fields: FormField[]
+): SubjectTimelineSummary[] {
+  const visitField = fields.find((f) => f.name === "visita_estudio" || f.name === "visita");
+  const dateField = fields.find((f) => f.name === "fecha_visita" || f.type === "date");
+  if (!visitField) return [];
+
+  const bySubject = new Map<string, RecordOut[]>();
+  for (const r of records) {
+    if (!r.subject_pseudo_id) continue;
+    const arr = bySubject.get(r.subject_pseudo_id) ?? [];
+    arr.push(r);
+    bySubject.set(r.subject_pseudo_id, arr);
+  }
+
+  const timelines: SubjectTimelineSummary[] = [];
+  for (const [subj, recs] of bySubject.entries()) {
+    const sorted = [...recs].sort((a, b) => {
+      const da = dateField ? String(a.data[dateField.name] ?? "") : "";
+      const db = dateField ? String(b.data[dateField.name] ?? "") : "";
+      if (da && db && da !== db) return da.localeCompare(db);
+      return a.created_at.localeCompare(b.created_at);
+    });
+
+    const baselineRec =
+      sorted.find((r) => String(r.data[visitField.name] ?? "").toLowerCase().includes("basal")) ?? sorted[0];
+    const baselineDate =
+      dateField && baselineRec && isIsoDateLike(baselineRec.data[dateField.name])
+        ? String(baselineRec.data[dateField.name])
+        : null;
+
+    const visits = sorted.map((r) => {
+      const visitLabel = String(r.data[visitField.name] ?? "Sin visita");
+      const visitDate =
+        dateField && isIsoDateLike(r.data[dateField.name]) ? String(r.data[dateField.name]) : null;
+      return {
+        recordId: r.id,
+        visitLabel,
+        visitDate,
+        status: r.status,
+        assessment: evaluateVisitWindow(visitLabel, visitDate, baselineDate, visitField.visit_windows),
+      };
+    });
+
+    timelines.push({ subjectPseudoId: subj, baselineDate, visits });
+  }
+
+  return timelines.sort((a, b) => a.subjectPseudoId.localeCompare(b.subjectPseudoId));
+}
+
+export function neutralizeCsvCell(val: Cell | undefined): string {
+  const raw = val === null || val === undefined ? "" : String(val);
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+export function cleanRecordInput(fields: FormField[], inputData: Record<string, unknown>): Record<string, Cell> {
+  const computedInput = computeCrfCalculatedValues(fields, inputData);
+  const cleanedRecord: Record<string, Cell> = {};
+  for (const field of fields) {
+    if (!isCrfFieldVisible(field, computedInput)) {
+      cleanedRecord[field.name] = null;
+      continue;
+    }
+
+    const raw = computedInput[field.name];
+    const isEmpty =
+      raw === null ||
+      raw === undefined ||
+      (typeof raw === "string" && raw.trim() === "") ||
+      (Array.isArray(raw) && raw.length === 0);
+
+    if (field.required && !field.calculated && isEmpty) {
+      throw new Error(`El campo obligatorio «${field.label}» está vacío.`);
+    }
+    if (isEmpty) {
+      cleanedRecord[field.name] = null;
+      continue;
+    }
+
+    if (field.type === "number") {
+      const num = typeof raw === "number" ? raw : Number(String(raw).replace(",", "."));
+      if (!Number.isFinite(num)) {
+        throw new Error(`«${field.label}» debe ser un valor numérico válido.`);
+      }
+      if (field.min !== null && num < field.min) {
+        throw new Error(`«${field.label}» (${num}) es menor que el mínimo clínico permitido (${field.min}).`);
+      }
+      if (field.max !== null && num > field.max) {
+        throw new Error(`«${field.label}» (${num}) supera el máximo clínico permitido (${field.max}).`);
+      }
+      cleanedRecord[field.name] = Math.round(num * 10000) / 10000;
+    } else if (field.type === "yesno") {
+      const low = String(raw).toLowerCase().trim();
+      cleanedRecord[field.name] =
+        raw === true || raw === 1 || low === "1" || low === "sí" || low === "si" ? 1 : 0;
+    } else if (field.type === "checkbox") {
+      cleanedRecord[field.name] = Array.isArray(raw) ? raw.map(String).join(", ") : String(raw).trim();
+    } else {
+      cleanedRecord[field.name] = String(raw).trim();
+    }
+  }
+
+  const crossViolations = evaluateCrfCrossChecks(fields, cleanedRecord);
+  if (crossViolations.length > 0) {
+    throw new Error(crossViolations[0].message);
+  }
+  return cleanedRecord;
+}
+
+export function sanitizeFormField(field: FormField): FormField {
+  const clean: FormField = {
+    name: field.name,
+    label: field.label,
+    type: field.type,
+    required: Boolean(field.required),
+    choices: Array.isArray(field.choices) ? field.choices.map((s) => s.trim()).filter(Boolean) : [],
+    min: typeof field.min === "number" && Number.isFinite(field.min) ? field.min : null,
+    max: typeof field.max === "number" && Number.isFinite(field.max) ? field.max : null,
+    unit: field.unit ?? "",
+    help: field.help ?? "",
+  };
+
+  if (field.visible_when && field.visible_when.field) {
+    clean.visible_when = {
+      field: field.visible_when.field,
+      op: field.visible_when.op,
+      ...(field.visible_when.value !== undefined && field.visible_when.value !== ""
+        ? { value: field.visible_when.value }
+        : {}),
+    };
+  }
+
+  if (field.type === "number" && field.calculated && field.calculated.leftVar) {
+    const c = field.calculated;
+    clean.calculated = {
+      kind: c.kind,
+      leftVar: c.leftVar,
+      ...(c.kind === "arithmetic" ? { op: c.op ?? "/", rightType: c.rightType ?? "var" } : {}),
+      ...(c.rightVar ? { rightVar: c.rightVar } : {}),
+      ...(c.rightType === "const" && typeof c.rightConst === "number" && Number.isFinite(c.rightConst)
+        ? { rightConst: c.rightConst }
+        : {}),
+    };
+  }
+
+  if (field.cross_check && field.cross_check.otherField) {
+    clean.cross_check = {
+      otherField: field.cross_check.otherField,
+      op: field.cross_check.op,
+      message: (field.cross_check.message ?? "").trim(),
+    };
+  }
+
+  if (field.visit_windows && Object.keys(field.visit_windows).length > 0) {
+    clean.visit_windows = field.visit_windows;
+  }
+
+  return clean;
+}

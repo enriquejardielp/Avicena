@@ -1,13 +1,27 @@
 import { useEffect, useState } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, Plus, Save, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, CalendarClock, Plus, Save, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import {
+  computeCrfCalculatedValues,
+  DEFAULT_VISIT_CHOICES,
+  DEFAULT_VISIT_WINDOWS,
+  evaluateCrfCrossChecks,
+  isCrfFieldVisible,
+  sanitizeFormField,
+} from "../../shared/crfLogic.ts";
 import { FieldInput } from "../components/forms/FieldInput.tsx";
 import { AppShell } from "../components/layout/AppShell.tsx";
 import { errMsg } from "../lib/api.ts";
 import { useAuth } from "../lib/AuthContext.tsx";
 import { createForm, findFormProjectId, getForm, updateForm } from "../lib/firestoreDb.ts";
 import { Link, useNavigate } from "../lib/router.tsx";
-import type { FieldType, FormField } from "../lib/types.ts";
+import type {
+  CrfCalculatedRule,
+  CrfCrossCheckRule,
+  CrfVisibilityRule,
+  FieldType,
+  FormField,
+} from "../lib/types.ts";
 import { cn, slugifyVarName } from "../lib/utils.ts";
 
 const FIELD_TYPES: { type: FieldType; label: string }[] = [
@@ -141,6 +155,49 @@ export default function FormBuilderPage({ projectId, formId }: { projectId?: str
     setChoicesDraft(copy[target]?.choices.join("\n") ?? "");
   };
 
+  const enableLongitudinalVisits = () => {
+    const hasVisit = fields.some((f) => f.name === "visita_estudio" || f.name === "visita");
+    const hasVisitDate = fields.some((f) => f.name === "fecha_visita");
+    if (hasVisit && hasVisitDate) {
+      toast.info("Este CRF ya incluye variables de visita y fecha longitudinal.");
+      return;
+    }
+
+    const toPrepend: FormField[] = [];
+    if (!hasVisit) {
+      toPrepend.push({
+        name: "visita_estudio",
+        label: "Visita del protocolo",
+        type: "select",
+        required: true,
+        choices: [...DEFAULT_VISIT_CHOICES],
+        min: null,
+        max: null,
+        unit: "",
+        help: "Momento del seguimiento longitudinal según protocolo",
+        visit_windows: DEFAULT_VISIT_WINDOWS,
+      });
+    }
+    if (!hasVisitDate) {
+      toPrepend.push({
+        name: "fecha_visita",
+        label: "Fecha de la visita",
+        type: "date",
+        required: true,
+        choices: [],
+        min: null,
+        max: null,
+        unit: "",
+        help: "Fecha clínica de evaluación para cálculo de ventana temporal",
+      });
+    }
+
+    setFields((prev) => [...toPrepend, ...prev]);
+    setSelectedIdx(0);
+    setChoicesDraft(toPrepend[0]?.choices.join("\n") ?? "");
+    toast.success("Seguimiento longitudinal activado (visita + fecha de control).");
+  };
+
   const handleSave = async () => {
     if (!user) return;
     if (!name.trim()) {
@@ -151,10 +208,7 @@ export default function FormBuilderPage({ projectId, formId }: { projectId?: str
       toast.error("No se pudo identificar el estudio destino.");
       return;
     }
-    const sanitizedFields = fields.map((f) => ({
-      ...f,
-      choices: f.choices.map((s) => s.trim()).filter(Boolean),
-    }));
+    const sanitizedFields = fields.map(sanitizeFormField);
 
     setSaving(true);
     try {
@@ -188,6 +242,10 @@ export default function FormBuilderPage({ projectId, formId }: { projectId?: str
   };
 
   const activeField = fields[selectedIdx] ?? null;
+  const otherFields = fields.filter((_, i) => i !== selectedIdx);
+  const otherNumberFields = otherFields.filter((f) => f.type === "number");
+  const previewComputed = computeCrfCalculatedValues(fields, previewValues);
+  const previewViolations = evaluateCrfCrossChecks(fields, previewComputed);
   const builderInputClass =
     "w-full rounded-xl border border-transparent bg-[#F5F5F7] px-3.5 py-2 text-sm text-[#1D1D1F] placeholder:text-[#86868B] transition focus:border-[#0071E3] focus:bg-white focus:outline-none focus:ring-4 focus:ring-[#0071E3]/10 dark:border-white/[0.08] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:focus:border-[#0A84FF] dark:focus:ring-[#0A84FF]/15";
 
@@ -266,6 +324,15 @@ export default function FormBuilderPage({ projectId, formId }: { projectId?: str
                   </button>
                 ))}
               </div>
+              <button
+                type="button"
+                onClick={enableLongitudinalVisits}
+                data-testid="enable-longitudinal-btn"
+                className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-[#0071E3]/25 bg-[#0071E3]/[0.06] px-3 py-2 text-xs font-medium text-[#0071E3] transition hover:bg-[#0071E3]/[0.12] dark:border-[#0A84FF]/35 dark:bg-[#0A84FF]/10 dark:text-[#0A84FF]"
+              >
+                <CalendarClock className="h-3.5 w-3.5" />
+                Activar seguimiento longitudinal (visita + fecha)
+              </button>
             </div>
 
             <div className="apple-card rounded-2xl border border-black/[0.06] bg-white p-5 dark:border-white/[0.08] dark:bg-[#141416]">
@@ -286,8 +353,11 @@ export default function FormBuilderPage({ projectId, formId }: { projectId?: str
                   >
                     <div className="min-w-0">
                       <div className="truncate font-semibold">{f.label}</div>
-                      <div className="font-mono text-[11px] text-[#86868B]">
+                      <div className="truncate font-mono text-[11px] text-[#86868B]">
                         {f.name} · {f.type}
+                        {f.visible_when?.field ? " · condicional" : ""}
+                        {f.calculated ? " · calculado" : ""}
+                        {f.cross_check?.otherField ? " · edit check" : ""}
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
@@ -439,6 +509,317 @@ export default function FormBuilderPage({ projectId, formId }: { projectId?: str
                     className={cn(builderInputClass, "text-xs")}
                   />
                 </div>
+
+                {/* Branching / Skip Logic */}
+                <div className="border-t border-black/[0.06] pt-3.5 space-y-2.5 dark:border-white/[0.08]">
+                  <div className="text-xs font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                    Visibilidad condicional (Skip Logic)
+                  </div>
+                  <select
+                    value={activeField.visible_when?.field ?? ""}
+                    data-testid="field-branching-trigger"
+                    onChange={(e) => {
+                      const trigger = e.target.value;
+                      if (!trigger) {
+                        updateField(selectedIdx, { visible_when: null });
+                        return;
+                      }
+                      const nextRule: CrfVisibilityRule = {
+                        field: trigger,
+                        op: activeField.visible_when?.op ?? "eq",
+                        value: activeField.visible_when?.value ?? "",
+                      };
+                      updateField(selectedIdx, { visible_when: nextRule });
+                    }}
+                    className={cn(builderInputClass, "text-xs")}
+                  >
+                    <option value="">— Siempre visible —</option>
+                    {otherFields.map((of) => (
+                      <option key={of.name} value={of.name}>
+                        Mostrar si «{of.label}» ({of.name})
+                      </option>
+                    ))}
+                  </select>
+
+                  {activeField.visible_when?.field && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={activeField.visible_when.op}
+                        data-testid="field-branching-op"
+                        onChange={(e) =>
+                          updateField(selectedIdx, {
+                            visible_when: {
+                              ...activeField.visible_when!,
+                              op: e.target.value as CrfVisibilityRule["op"],
+                            },
+                          })
+                        }
+                        className={cn(builderInputClass, "text-xs")}
+                      >
+                        <option value="eq">es igual a</option>
+                        <option value="neq">es distinto de</option>
+                        <option value="gt">mayor que (&gt;)</option>
+                        <option value="gte">mayor o igual (&gt;=)</option>
+                        <option value="lt">menor que (&lt;)</option>
+                        <option value="lte">menor o igual (&lt;=)</option>
+                        <option value="not_empty">no está vacío</option>
+                        <option value="empty">está vacío</option>
+                      </select>
+                      {activeField.visible_when.op !== "empty" &&
+                        activeField.visible_when.op !== "not_empty" && (
+                          <input
+                            type="text"
+                            value={String(activeField.visible_when.value ?? "")}
+                            data-testid="field-branching-value"
+                            onChange={(e) =>
+                              updateField(selectedIdx, {
+                                visible_when: {
+                                  ...activeField.visible_when!,
+                                  value: e.target.value,
+                                },
+                              })
+                            }
+                            placeholder="Ej: Sí, 1, Basal…"
+                            className={cn(builderInputClass, "text-xs")}
+                          />
+                        )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Calculated Field (Numeric Only) */}
+                {activeField.type === "number" && (
+                  <div className="border-t border-black/[0.06] pt-3.5 space-y-2.5 dark:border-white/[0.08]">
+                    <div className="text-xs font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                      Cálculo automático en tiempo real
+                    </div>
+                    <select
+                      value={activeField.calculated?.kind ?? ""}
+                      data-testid="field-calc-kind"
+                      onChange={(e) => {
+                        const kind = e.target.value as "" | CrfCalculatedRule["kind"];
+                        if (!kind) {
+                          updateField(selectedIdx, { calculated: null });
+                          return;
+                        }
+                        const defaultLeft = otherNumberFields[0]?.name ?? "";
+                        const defaultRight = otherNumberFields[1]?.name ?? otherNumberFields[0]?.name ?? "";
+                        updateField(selectedIdx, {
+                          calculated:
+                            kind === "bmi"
+                              ? { kind: "bmi", leftVar: defaultLeft, rightVar: defaultRight }
+                              : {
+                                  kind: "arithmetic",
+                                  leftVar: defaultLeft,
+                                  op: "/",
+                                  rightType: "var",
+                                  rightVar: defaultRight,
+                                },
+                        });
+                      }}
+                      className={cn(builderInputClass, "text-xs")}
+                    >
+                      <option value="">— Entrada manual (sin cálculo) —</option>
+                      <option value="bmi">IMC automático (peso / talla²)</option>
+                      <option value="arithmetic">Fórmula aritmética (+, -, *, /)</option>
+                    </select>
+
+                    {activeField.calculated && (
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="mb-1 block text-[11px] text-[#6E6E73] dark:text-[#98989D]">
+                              {activeField.calculated.kind === "bmi" ? "Variable peso (kg)" : "Operando A"}
+                            </label>
+                            <select
+                              value={activeField.calculated.leftVar}
+                              onChange={(e) =>
+                                updateField(selectedIdx, {
+                                  calculated: { ...activeField.calculated!, leftVar: e.target.value },
+                                })
+                              }
+                              className={cn(builderInputClass, "text-xs font-mono")}
+                            >
+                              <option value="">Selecciona…</option>
+                              {otherNumberFields.map((nf) => (
+                                <option key={nf.name} value={nf.name}>
+                                  {nf.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <div>
+                            <label className="mb-1 block text-[11px] text-[#6E6E73] dark:text-[#98989D]">
+                              {activeField.calculated.kind === "bmi" ? "Variable talla (cm o m)" : "Operador"}
+                            </label>
+                            {activeField.calculated.kind === "bmi" ? (
+                              <select
+                                value={activeField.calculated.rightVar ?? ""}
+                                onChange={(e) =>
+                                  updateField(selectedIdx, {
+                                    calculated: { ...activeField.calculated!, rightVar: e.target.value },
+                                  })
+                                }
+                                className={cn(builderInputClass, "text-xs font-mono")}
+                              >
+                                <option value="">Selecciona…</option>
+                                {otherNumberFields.map((nf) => (
+                                  <option key={nf.name} value={nf.name}>
+                                    {nf.name}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <select
+                                value={activeField.calculated.op ?? "/"}
+                                onChange={(e) =>
+                                  updateField(selectedIdx, {
+                                    calculated: {
+                                      ...activeField.calculated!,
+                                      op: e.target.value as CrfCalculatedRule["op"],
+                                    },
+                                  })
+                                }
+                                className={cn(builderInputClass, "text-xs font-mono")}
+                              >
+                                <option value="+">+ (Suma)</option>
+                                <option value="-">- (Resta)</option>
+                                <option value="*">* (Multiplicación)</option>
+                                <option value="/">/ (División)</option>
+                              </select>
+                            )}
+                          </div>
+                        </div>
+
+                        {activeField.calculated.kind === "arithmetic" && (
+                          <div className="grid grid-cols-2 gap-2">
+                            <select
+                              value={activeField.calculated.rightType ?? "var"}
+                              onChange={(e) =>
+                                updateField(selectedIdx, {
+                                  calculated: {
+                                    ...activeField.calculated!,
+                                    rightType: e.target.value as "var" | "const",
+                                  },
+                                })
+                              }
+                              className={cn(builderInputClass, "text-xs")}
+                            >
+                              <option value="var">Operando B: variable</option>
+                              <option value="const">Operando B: constante</option>
+                            </select>
+                            {activeField.calculated.rightType === "const" ? (
+                              <input
+                                type="number"
+                                step="any"
+                                value={activeField.calculated.rightConst ?? ""}
+                                onChange={(e) =>
+                                  updateField(selectedIdx, {
+                                    calculated: {
+                                      ...activeField.calculated!,
+                                      rightConst: e.target.value === "" ? undefined : Number(e.target.value),
+                                    },
+                                  })
+                                }
+                                placeholder="Ej: 100"
+                                className={cn(builderInputClass, "text-xs font-mono")}
+                              />
+                            ) : (
+                              <select
+                                value={activeField.calculated.rightVar ?? ""}
+                                onChange={(e) =>
+                                  updateField(selectedIdx, {
+                                    calculated: { ...activeField.calculated!, rightVar: e.target.value },
+                                  })
+                                }
+                                className={cn(builderInputClass, "text-xs font-mono")}
+                              >
+                                <option value="">Selecciona…</option>
+                                {otherNumberFields.map((nf) => (
+                                  <option key={nf.name} value={nf.name}>
+                                    {nf.name}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Cross-Field Edit Check */}
+                <div className="border-t border-black/[0.06] pt-3.5 space-y-2.5 dark:border-white/[0.08]">
+                  <div className="text-xs font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                    Validación cruzada (Edit Check)
+                  </div>
+                  <select
+                    value={activeField.cross_check?.otherField ?? ""}
+                    data-testid="field-crosscheck-other"
+                    onChange={(e) => {
+                      const otherField = e.target.value;
+                      if (!otherField) {
+                        updateField(selectedIdx, { cross_check: null });
+                        return;
+                      }
+                      const nextCheck: CrfCrossCheckRule = {
+                        otherField,
+                        op: activeField.cross_check?.op ?? ">=",
+                        message: activeField.cross_check?.message ?? "",
+                      };
+                      updateField(selectedIdx, { cross_check: nextCheck });
+                    }}
+                    className={cn(builderInputClass, "text-xs")}
+                  >
+                    <option value="">— Sin validación cruzada —</option>
+                    {otherFields.map((of) => (
+                      <option key={of.name} value={of.name}>
+                        Comparar frente a «{of.label}» ({of.name})
+                      </option>
+                    ))}
+                  </select>
+
+                  {activeField.cross_check?.otherField && (
+                    <div className="space-y-2">
+                      <select
+                        value={activeField.cross_check.op}
+                        data-testid="field-crosscheck-op"
+                        onChange={(e) =>
+                          updateField(selectedIdx, {
+                            cross_check: {
+                              ...activeField.cross_check!,
+                              op: e.target.value as CrfCrossCheckRule["op"],
+                            },
+                          })
+                        }
+                        className={cn(builderInputClass, "text-xs")}
+                      >
+                        <option value=">=">Este campo debe ser mayor o igual (&gt;=)</option>
+                        <option value=">">Este campo debe ser estrictamente mayor (&gt;)</option>
+                        <option value="<=">Este campo debe ser menor o igual (&lt;=)</option>
+                        <option value="<">Este campo debe ser estrictamente menor (&lt;)</option>
+                        <option value="!=">Este campo debe ser distinto (!=)</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={activeField.cross_check.message}
+                        data-testid="field-crosscheck-msg"
+                        onChange={(e) =>
+                          updateField(selectedIdx, {
+                            cross_check: {
+                              ...activeField.cross_check!,
+                              message: e.target.value,
+                            },
+                          })
+                        }
+                        placeholder="Mensaje si falla (ej: La PAS debe ser ≥ PAD)"
+                        className={cn(builderInputClass, "text-xs")}
+                      />
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -455,15 +836,24 @@ export default function FormBuilderPage({ projectId, formId }: { projectId?: str
                 </h3>
               </div>
               <div className="space-y-4">
-                {fields.map((f, idx) => (
-                  <FieldInput
-                    key={idx}
-                    field={f}
-                    value={previewValues[f.name]}
-                    onChange={(val) => setPreviewValues((prev) => ({ ...prev, [f.name]: val }))}
-                  />
-                ))}
+                {fields
+                  .filter((f) => isCrfFieldVisible(f, previewComputed))
+                  .map((f) => (
+                    <FieldInput
+                      key={f.name}
+                      field={f}
+                      value={previewComputed[f.name]}
+                      onChange={(val) => setPreviewValues((prev) => ({ ...prev, [f.name]: val }))}
+                    />
+                  ))}
               </div>
+              {previewViolations.length > 0 && (
+                <div className="rounded-xl border border-rose-300/70 bg-rose-50/80 px-3 py-2 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
+                  {previewViolations.map((v) => (
+                    <div key={`${v.field}-${v.otherField}`}>{v.message}</div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>

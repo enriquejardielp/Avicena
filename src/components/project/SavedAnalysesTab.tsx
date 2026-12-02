@@ -3,6 +3,7 @@ import {
   Archive,
   Check,
   Copy,
+  Download,
   Pin,
   PinOff,
   Save,
@@ -15,6 +16,7 @@ import { errMsg } from "../../lib/api.ts";
 import { useAuth } from "../../lib/AuthContext.tsx";
 import { copyMarkdownToClipboard } from "../../lib/clipboardExport.ts";
 import { deleteSavedAnalysis, updateSavedAnalysisMeta } from "../../lib/firestoreDb.ts";
+import { buildStudyManuscriptReport, downloadTextFile } from "../../lib/manuscriptExport.ts";
 import type { AnalysisResult, Dataset, SavedAnalysis } from "../../lib/types.ts";
 import { cn, formatShortDate } from "../../lib/utils.ts";
 import { ResultView } from "../analysis/ResultView.tsx";
@@ -218,23 +220,41 @@ export function SavedAnalysesTab({
           )}
         </div>
 
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#86868B]" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar análisis, nota o resumen…"
-            className="w-64 rounded-xl border border-transparent bg-[#F5F5F7] py-1.5 pl-9 pr-8 text-xs text-[#1D1D1F] placeholder:text-[#86868B] transition focus:border-[#0071E3] focus:bg-white focus:outline-none focus:ring-4 focus:ring-[#0071E3]/10 dark:border-white/[0.08] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:placeholder:text-[#6E6E73] dark:focus:border-[#0A84FF] dark:focus:ring-[#0A84FF]/15"
-            data-testid="saved-search-input"
-          />
-          {search && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#86868B]" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Buscar análisis, nota o resumen…"
+              className="w-60 rounded-xl border border-transparent bg-[#F5F5F7] py-1.5 pl-9 pr-8 text-xs text-[#1D1D1F] placeholder:text-[#86868B] transition focus:border-[#0071E3] focus:bg-white focus:outline-none focus:ring-4 focus:ring-[#0071E3]/10 dark:border-white/[0.08] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:placeholder:text-[#6E6E73] dark:focus:border-[#0A84FF] dark:focus:ring-[#0A84FF]/15"
+              data-testid="saved-search-input"
+            />
+            {search && (
+              <button
+                type="button"
+                onClick={() => setSearch("")}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+          {filtered.length > 0 && (
             <button
               type="button"
-              onClick={() => setSearch("")}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#86868B] hover:text-[#1D1D1F] dark:hover:text-white"
+              data-testid="export-study-manuscript-btn"
+              onClick={() => {
+                const md = buildStudyManuscriptReport(filtered);
+                downloadTextFile(md, `informe_manuscrito_avicena_${new Date().toISOString().slice(0, 10)}.md`);
+                toast.success(`Informe compilado con ${filtered.length} análisis (.md).`);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-white px-3.5 py-1.5 text-xs font-medium text-[#1D1D1F] transition hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
+              title="Compilar todos los análisis visibles en un único documento listo para manuscrito"
             >
-              <X className="h-3.5 w-3.5" />
+              <Download className="h-3.5 w-3.5 text-[#0071E3] dark:text-[#0A84FF]" />
+              Compilar informe ({filtered.length})
             </button>
           )}
         </div>

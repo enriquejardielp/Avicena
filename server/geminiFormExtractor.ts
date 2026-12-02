@@ -188,7 +188,13 @@ export async function extractFormFieldsFromText(
 
   const formMetaScan = scanFormMetadataForPii(formName, safeFields);
   if (formMetaScan.hasPii) {
-    throw new PiiBlockedError(formMetaScan.labels);
+    const locSuffix = formMetaScan.locations?.length
+      ? ` (ubicado en: ${formMetaScan.locations.slice(0, 4).join(", ")})`
+      : "";
+    throw new PiiBlockedError(
+      formMetaScan.labels,
+      `Formulario bloqueado por protección de datos (RGPD): se detectaron posibles identificadores personales en metadatos${locSuffix}: ${formMetaScan.labels.join(", ")}.`
+    );
   }
 
   // Secondary defense-in-depth redaction

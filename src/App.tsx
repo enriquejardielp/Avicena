@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { MailCheck, RefreshCw, LogOut } from "lucide-react";
 import { Toaster, toast } from "sonner";
+import { IdleSessionGuard } from "./components/auth/IdleSessionGuard.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary.tsx";
 import { FirebaseAuthProvider, useAuth } from "./lib/AuthContext.tsx";
 import { errMsg } from "./lib/api.ts";
@@ -150,6 +151,7 @@ export default function App() {
         <FirebaseAuthProvider>
           <Router>
             <AppRoutes />
+            <IdleSessionGuard />
             <Toaster position="bottom-right" richColors closeButton />
           </Router>
         </FirebaseAuthProvider>

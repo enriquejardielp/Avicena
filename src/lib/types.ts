@@ -233,6 +233,32 @@ export interface DatasetPage {
   total: number;
 }
 
+export interface CrfVisibilityRule {
+  field: string;
+  op: "eq" | "neq" | "gt" | "gte" | "lt" | "lte" | "not_empty" | "empty";
+  value?: string | number;
+}
+
+export interface CrfCalculatedRule {
+  kind: "bmi" | "arithmetic";
+  leftVar: string;
+  op?: "+" | "-" | "*" | "/";
+  rightType?: "var" | "const";
+  rightVar?: string;
+  rightConst?: number;
+}
+
+export interface CrfCrossCheckRule {
+  otherField: string;
+  op: ">" | ">=" | "<" | "<=" | "!=";
+  message: string;
+}
+
+export interface CrfVisitWindowSpec {
+  targetDay: number;
+  toleranceDays: number;
+}
+
 export interface FormField {
   name: string;
   label: string;
@@ -243,6 +269,10 @@ export interface FormField {
   max: number | null;
   unit: string;
   help: string;
+  visible_when?: CrfVisibilityRule | null;
+  calculated?: CrfCalculatedRule | null;
+  cross_check?: CrfCrossCheckRule | null;
+  visit_windows?: Record<string, CrfVisitWindowSpec> | null;
 }
 
 export interface FormIn {
@@ -424,6 +454,7 @@ export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   analysis: AnalysisResult | null;
+  analyses?: AnalysisResult[] | null;
   created_at: string;
 }
 

@@ -7,18 +7,31 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock,
+  Filter,
   GitCompare,
   Info,
   Pin,
   PinOff,
   Play,
+  Plus,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
   Stethoscope,
+  Trash2,
   TrendingUp,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import {
+  applyCohortPreparation,
+  describeDerivedVar,
+  describeFilterRule,
+  type CohortFilterRule,
+  type CohortPreparationSpec,
+  type DerivedVariableSpec,
+  type FilterOperator,
+} from "../../../shared/cohortPrep.ts";
 import { apiPost, errMsg } from "../../lib/api.ts";
 import { useAuth } from "../../lib/AuthContext.tsx";
 import {
@@ -348,31 +361,71 @@ export function AnalysisTab({
   const { user } = useAuth();
   const ds = datasets.find((d) => d.id === activeDatasetId) ?? null;
 
-  const numVars = useMemo(() => (ds ? ds.variables.filter((v) => v.type === "numeric") : []), [ds]);
+  const [prepOpen, setPrepOpen] = useState(false);
+  const [filters, setFilters] = useState<CohortFilterRule[]>([]);
+  const [derived, setDerived] = useState<DerivedVariableSpec[]>([]);
+
+  const [newFilterField, setNewFilterField] = useState("");
+  const [newFilterOp, setNewFilterOp] = useState<FilterOperator>("gte");
+  const [newFilterVal, setNewFilterVal] = useState("");
+
+  const [newDerivedKind, setNewDerivedKind] = useState<DerivedVariableSpec["kind"]>("cut_threshold");
+  const [newDerivedName, setNewDerivedName] = useState("subgrupo_clinico");
+  const [newDerivedVarA, setNewDerivedVarA] = useState("");
+  const [newDerivedVarB, setNewDerivedVarB] = useState("");
+  const [newDerivedArithOp, setNewDerivedArithOp] = useState<"+" | "-" | "*" | "/">("/");
+  const [newDerivedRightType, setNewDerivedRightType] = useState<"var" | "const">("var");
+  const [newDerivedRightConst, setNewDerivedRightConst] = useState(1);
+  const [newDerivedCutOp, setNewDerivedCutOp] = useState<">=" | ">" | "<=" | "<" | "==">(">=");
+  const [newDerivedThreshold, setNewDerivedThreshold] = useState("65");
+  const [newDerivedBins, setNewDerivedBins] = useState<2 | 3 | 4>(4);
+
+  const [running, setRunning] = useState(false);
+  const [result, setResult] = useState<AnalysisResult | null>(null);
+  const [savedRecord, setSavedRecord] = useState<SavedAnalysis | null>(null);
+  const [cachedRows, setCachedRows] = useState<Record<string, Cell>[]>([]);
+
+  const prepSpec = useMemo<CohortPreparationSpec>(() => ({ filters, derived }), [filters, derived]);
+  const hasPrep = filters.length > 0 || derived.length > 0;
+
+  const preparedCohort = useMemo(() => {
+    if (!ds) return null;
+    try {
+      return applyCohortPreparation(ds.variables, cachedRows, hasPrep ? prepSpec : null);
+    } catch {
+      return applyCohortPreparation(ds.variables, cachedRows, null);
+    }
+  }, [ds, cachedRows, hasPrep, prepSpec]);
+
+  const effectiveVars = useMemo(
+    () => (preparedCohort ? preparedCohort.variables : ds?.variables ?? []),
+    [preparedCohort, ds]
+  );
+  const effectiveRows = useMemo(
+    () => (preparedCohort ? preparedCohort.rows : cachedRows),
+    [preparedCohort, cachedRows]
+  );
+
+  const numVars = useMemo(() => effectiveVars.filter((v) => v.type === "numeric"), [effectiveVars]);
   const numOrOrdVars = useMemo(
-    () => (ds ? ds.variables.filter((v) => v.type === "numeric" || v.type === "ordinal") : []),
-    [ds]
+    () => effectiveVars.filter((v) => v.type === "numeric" || v.type === "ordinal"),
+    [effectiveVars]
   );
   const catVars = useMemo(
-    () =>
-      ds
-        ? ds.variables.filter((v) => v.type === "categorical" || v.type === "binary" || v.type === "ordinal")
-        : [],
-    [ds]
+    () => effectiveVars.filter((v) => v.type === "categorical" || v.type === "binary" || v.type === "ordinal"),
+    [effectiveVars]
   );
-  const binVars = useMemo(() => (ds ? ds.variables.filter((v) => v.type === "binary") : []), [ds]);
+  const binVars = useMemo(() => effectiveVars.filter((v) => v.type === "binary"), [effectiveVars]);
   const twoLevelVars = useMemo(
     () =>
-      ds
-        ? ds.variables.filter(
-            (v) => (v.type === "binary" || v.type === "categorical" || v.type === "ordinal") && v.levels.length === 2
-          )
-        : [],
-    [ds]
+      effectiveVars.filter(
+        (v) => (v.type === "binary" || v.type === "categorical" || v.type === "ordinal") && v.levels.length === 2
+      ),
+    [effectiveVars]
   );
   const allAnalysisVars = useMemo(
-    () => (ds ? ds.variables.filter((v) => v.type !== "text" && v.type !== "date") : []),
-    [ds]
+    () => effectiveVars.filter((v) => v.type !== "text" && v.type !== "date"),
+    [effectiveVars]
   );
 
   const [activeCategory, setActiveCategory] = useState<CategoryId>("descriptiva");
@@ -416,14 +469,18 @@ export function AnalysisTab({
   const [tsQ, setTsQ] = useState(0);
   const [tsSteps, setTsSteps] = useState(6);
 
-  const [running, setRunning] = useState(false);
-  const [result, setResult] = useState<AnalysisResult | null>(null);
-  const [savedRecord, setSavedRecord] = useState<SavedAnalysis | null>(null);
-  const [cachedRows, setCachedRows] = useState<Record<string, Cell>[]>([]);
-
   useEffect(() => {
     setResult(null);
     setSavedRecord(null);
+    setFilters([]);
+    setDerived([]);
+    if (ds) {
+      const firstNum = ds.variables.find((v) => v.type === "numeric")?.name || ds.variables[0]?.name || "";
+      const secondNum = ds.variables.filter((v) => v.type === "numeric")[1]?.name || firstNum;
+      setNewFilterField(firstNum);
+      setNewDerivedVarA(firstNum);
+      setNewDerivedVarB(secondNum);
+    }
   }, [activeDatasetId]);
 
   useEffect(() => {
@@ -649,6 +706,11 @@ export function AnalysisTab({
         break;
     }
 
+    if (hasPrep && preparedCohort && cachedRows.length > 0 && preparedCohort.eligibleRows === 0) {
+      toast.error("Los filtros de subgrupo excluyen el 100% de las filas (N elegible = 0).");
+      return;
+    }
+
     setRunning(true);
     try {
       const { dataset: freshDs, rows } = await getDatasetWithRows(projectId, ds);
@@ -658,6 +720,7 @@ export function AnalysisTab({
         rows,
         test: selectedTest,
         params,
+        ...(hasPrep ? { prep: prepSpec } : {}),
       });
       setResult(res);
       setSavedRecord(null);
@@ -668,7 +731,7 @@ export function AnalysisTab({
             projectId,
             freshDs,
             res,
-            { params, source: "manual" },
+            { params, ...(hasPrep ? { prep: prepSpec } : {}), source: "manual" },
             user
           );
           setSavedRecord(saved);
@@ -860,6 +923,411 @@ export function AnalysisTab({
               </div>
             )}
           </div>
+        </div>
+
+        {/* Declarative Subgroup Filters & Derived Clinical Variables */}
+        <div className="apple-card rounded-2xl border border-black/[0.06] bg-white p-4 dark:border-white/[0.08] dark:bg-[#141416]">
+          <button
+            type="button"
+            onClick={() => setPrepOpen((v) => !v)}
+            data-testid="toggle-cohort-prep-btn"
+            className="flex w-full items-center justify-between gap-2 text-left"
+          >
+            <div className="flex items-center gap-2">
+              <SlidersHorizontal className="h-3.5 w-3.5 text-[#0071E3] dark:text-[#0A84FF]" />
+              <span className="text-xs font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                Subgrupo y variables calculadas
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {preparedCohort && (
+                <span className="rounded-md bg-[#F5F5F7] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#424245] dark:bg-white/[0.08] dark:text-[#D1D1D6]">
+                  N={preparedCohort.eligibleRows}/{preparedCohort.totalRows}
+                </span>
+              )}
+              {(filters.length > 0 || derived.length > 0) && (
+                <span className="rounded-md bg-[#0071E3]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#0071E3] dark:bg-[#0A84FF]/20 dark:text-[#0A84FF]">
+                  {filters.length + derived.length}
+                </span>
+              )}
+            </div>
+          </button>
+
+          {prepOpen && (
+            <div className="mt-3.5 space-y-4 border-t border-black/[0.05] pt-3.5 dark:border-white/[0.06]">
+              {/* Active filters & derived chips */}
+              {(filters.length > 0 || derived.length > 0) && (
+                <div className="space-y-1.5">
+                  {derived.map((d, idx) => (
+                    <div
+                      key={`drv-${idx}`}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-[#0071E3]/[0.06] px-2.5 py-1.5 text-[11px] text-[#1D1D1F] dark:bg-[#0A84FF]/15 dark:text-[#F5F5F7]"
+                    >
+                      <span className="truncate font-mono">{describeDerivedVar(d)}</span>
+                      <button
+                        type="button"
+                        onClick={() => setDerived((prev) => prev.filter((_, i) => i !== idx))}
+                        className="text-[#6E6E73] hover:text-rose-600"
+                        aria-label="Eliminar variable derivada"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                  {filters.map((f, idx) => (
+                    <div
+                      key={`flt-${idx}`}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-amber-50/90 px-2.5 py-1.5 text-[11px] text-amber-950 dark:bg-amber-500/15 dark:text-amber-200"
+                    >
+                      <span className="truncate font-mono">
+                        <Filter className="mr-1 inline h-3 w-3" />
+                        {describeFilterRule(f)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setFilters((prev) => prev.filter((_, i) => i !== idx))}
+                        className="opacity-70 hover:text-rose-600 hover:opacity-100"
+                        aria-label="Eliminar filtro"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Subgroup filter builder */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#6E6E73] dark:text-[#98989D]">
+                  Añadir filtro de subgrupo
+                </div>
+                <div className="grid grid-cols-12 gap-1.5">
+                  <select
+                    value={newFilterField}
+                    onChange={(e) => setNewFilterField(e.target.value)}
+                    className={cn(appleSmallInputClass, "col-span-5")}
+                  >
+                    {effectiveVars.map((v) => (
+                      <option key={v.name} value={v.name}>
+                        {v.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={newFilterOp}
+                    onChange={(e) => setNewFilterOp(e.target.value as FilterOperator)}
+                    className={cn(appleSmallInputClass, "col-span-3")}
+                  >
+                    <option value="gte">≥</option>
+                    <option value="gt">&gt;</option>
+                    <option value="lte">≤</option>
+                    <option value="lt">&lt;</option>
+                    <option value="eq">=</option>
+                    <option value="neq">≠</option>
+                    <option value="contains">contiene</option>
+                    <option value="in">en lista</option>
+                    <option value="not_empty">no vacío</option>
+                    <option value="empty">vacío</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={newFilterVal}
+                    disabled={newFilterOp === "empty" || newFilterOp === "not_empty"}
+                    onChange={(e) => setNewFilterVal(e.target.value)}
+                    placeholder="Valor"
+                    className={cn(appleSmallInputClass, "col-span-4 disabled:opacity-50")}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newFilterField) return;
+                    const needsVal = newFilterOp !== "empty" && newFilterOp !== "not_empty";
+                    if (needsVal && !newFilterVal.trim()) {
+                      toast.error("Indica un valor para el filtro de subgrupo.");
+                      return;
+                    }
+                    setFilters((prev) => [
+                      ...prev,
+                      {
+                        field: newFilterField,
+                        op: newFilterOp,
+                        value: needsVal ? newFilterVal.trim() : undefined,
+                      },
+                    ]);
+                    setNewFilterVal("");
+                  }}
+                  data-testid="add-filter-rule-btn"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-black/[0.08] bg-[#F5F5F7] px-2.5 py-1 text-[11px] font-medium text-[#1D1D1F] hover:bg-black/[0.06] dark:border-white/[0.1] dark:bg-[#1C1C1E] dark:text-[#F5F5F7]"
+                >
+                  <Plus className="h-3 w-3" />
+                  Aplicar filtro
+                </button>
+              </div>
+
+              {/* Derived variable builder */}
+              <div className="space-y-2 border-t border-black/[0.05] pt-3 dark:border-white/[0.06]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-[#6E6E73] dark:text-[#98989D]">
+                    Crear variable derivada
+                  </span>
+                  <select
+                    value={newDerivedKind}
+                    onChange={(e) => {
+                      const k = e.target.value as DerivedVariableSpec["kind"];
+                      setNewDerivedKind(k);
+                      if (k === "bmi") setNewDerivedName("imc_calc");
+                      else if (k === "cut_threshold") setNewDerivedName("subgrupo_bin");
+                      else if (k === "quantiles") setNewDerivedName("cuartiles");
+                      else if (k === "log1p") setNewDerivedName("log_var");
+                      else setNewDerivedName("indice_calc");
+                    }}
+                    className="rounded-lg border border-black/[0.08] bg-[#F5F5F7] px-2 py-0.5 text-[11px] text-[#1D1D1F] dark:border-white/[0.1] dark:bg-[#1C1C1E] dark:text-[#F5F5F7]"
+                  >
+                    <option value="cut_threshold">Corte binario (umbral)</option>
+                    <option value="bmi">IMC (peso / talla²)</option>
+                    <option value="arithmetic">Fórmula aritmética (+ − × ÷)</option>
+                    <option value="quantiles">Cuantiles (Q1–Q4 / terciles)</option>
+                    <option value="log1p">Logaritmo ln(1 + x)</option>
+                  </select>
+                </div>
+
+                <input
+                  type="text"
+                  value={newDerivedName}
+                  onChange={(e) => setNewDerivedName(e.target.value.replace(/[^a-zA-Z0-9_]/g, "_"))}
+                  placeholder="nombre_variable_sin_espacios"
+                  className={appleSmallInputClass}
+                />
+
+                {newDerivedKind === "bmi" && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <select
+                      value={newDerivedVarA}
+                      onChange={(e) => setNewDerivedVarA(e.target.value)}
+                      className={appleSmallInputClass}
+                    >
+                      {numVars.map((v) => (
+                        <option key={v.name} value={v.name}>
+                          Peso: {v.name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={newDerivedVarB}
+                      onChange={(e) => setNewDerivedVarB(e.target.value)}
+                      className={appleSmallInputClass}
+                    >
+                      {numVars.map((v) => (
+                        <option key={v.name} value={v.name}>
+                          Talla: {v.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {newDerivedKind === "arithmetic" && (
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-12 gap-1.5">
+                      <select
+                        value={newDerivedVarA}
+                        onChange={(e) => setNewDerivedVarA(e.target.value)}
+                        className={cn(appleSmallInputClass, "col-span-5")}
+                      >
+                        {numVars.map((v) => (
+                          <option key={v.name} value={v.name}>
+                            {v.name}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={newDerivedArithOp}
+                        onChange={(e) => setNewDerivedArithOp(e.target.value as "+" | "-" | "*" | "/")}
+                        className={cn(appleSmallInputClass, "col-span-2")}
+                      >
+                        <option value="/">÷</option>
+                        <option value="-">−</option>
+                        <option value="+">+</option>
+                        <option value="*">×</option>
+                      </select>
+                      <select
+                        value={newDerivedRightType}
+                        onChange={(e) => setNewDerivedRightType(e.target.value as "var" | "const")}
+                        className={cn(appleSmallInputClass, "col-span-5")}
+                      >
+                        <option value="var">Variable</option>
+                        <option value="const">Constante</option>
+                      </select>
+                    </div>
+                    {newDerivedRightType === "var" ? (
+                      <select
+                        value={newDerivedVarB}
+                        onChange={(e) => setNewDerivedVarB(e.target.value)}
+                        className={appleSmallInputClass}
+                      >
+                        {numVars.map((v) => (
+                          <option key={v.name} value={v.name}>
+                            {v.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="number"
+                        step="any"
+                        value={newDerivedRightConst}
+                        onChange={(e) => setNewDerivedRightConst(Number(e.target.value) || 0)}
+                        className={appleSmallInputClass}
+                      />
+                    )}
+                  </div>
+                )}
+
+                {newDerivedKind === "cut_threshold" && (
+                  <div className="grid grid-cols-12 gap-1.5">
+                    <select
+                      value={newDerivedVarA}
+                      onChange={(e) => setNewDerivedVarA(e.target.value)}
+                      className={cn(appleSmallInputClass, "col-span-5")}
+                    >
+                      {allAnalysisVars.map((v) => (
+                        <option key={v.name} value={v.name}>
+                          {v.name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={newDerivedCutOp}
+                      onChange={(e) => setNewDerivedCutOp(e.target.value as ">=" | ">" | "<=" | "<" | "==")}
+                      className={cn(appleSmallInputClass, "col-span-3")}
+                    >
+                      <option value=">=">≥</option>
+                      <option value=">">&gt;</option>
+                      <option value="<=">≤</option>
+                      <option value="<">&lt;</option>
+                      <option value="==">=</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={newDerivedThreshold}
+                      onChange={(e) => setNewDerivedThreshold(e.target.value)}
+                      placeholder="Umbral"
+                      className={cn(appleSmallInputClass, "col-span-4")}
+                    />
+                  </div>
+                )}
+
+                {newDerivedKind === "quantiles" && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <select
+                      value={newDerivedVarA}
+                      onChange={(e) => setNewDerivedVarA(e.target.value)}
+                      className={appleSmallInputClass}
+                    >
+                      {numVars.map((v) => (
+                        <option key={v.name} value={v.name}>
+                          {v.name}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      value={newDerivedBins}
+                      onChange={(e) => setNewDerivedBins(Number(e.target.value) as 2 | 3 | 4)}
+                      className={appleSmallInputClass}
+                    >
+                      <option value={2}>Mediana (2 grupos)</option>
+                      <option value={3}>Terciles (T1–T3)</option>
+                      <option value={4}>Cuartiles (Q1–Q4)</option>
+                    </select>
+                  </div>
+                )}
+
+                {newDerivedKind === "log1p" && (
+                  <select
+                    value={newDerivedVarA}
+                    onChange={(e) => setNewDerivedVarA(e.target.value)}
+                    className={appleSmallInputClass}
+                  >
+                    {numVars.map((v) => (
+                      <option key={v.name} value={v.name}>
+                        {v.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cleanName = newDerivedName.trim();
+                    if (!/^[a-zA-Z][a-zA-Z0-9_]*$/.test(cleanName)) {
+                      toast.error("El nombre debe empezar por letra y usar solo letras, números o _.");
+                      return;
+                    }
+                    if (!newDerivedVarA) {
+                      toast.error("Selecciona una variable de origen.");
+                      return;
+                    }
+                    let spec: DerivedVariableSpec;
+                    if (newDerivedKind === "bmi") {
+                      spec = {
+                        kind: "bmi",
+                        name: cleanName,
+                        weightVar: newDerivedVarA,
+                        heightVar: newDerivedVarB || newDerivedVarA,
+                        heightUnit: "auto",
+                      };
+                    } else if (newDerivedKind === "arithmetic") {
+                      spec = {
+                        kind: "arithmetic",
+                        name: cleanName,
+                        leftVar: newDerivedVarA,
+                        op: newDerivedArithOp,
+                        rightType: newDerivedRightType,
+                        rightVar: newDerivedRightType === "var" ? newDerivedVarB : undefined,
+                        rightConst: newDerivedRightType === "const" ? newDerivedRightConst : undefined,
+                      };
+                    } else if (newDerivedKind === "cut_threshold") {
+                      const numT = Number(newDerivedThreshold.replace(",", "."));
+                      spec = {
+                        kind: "cut_threshold",
+                        name: cleanName,
+                        sourceVar: newDerivedVarA,
+                        op: newDerivedCutOp,
+                        threshold:
+                          newDerivedThreshold.trim() !== "" && Number.isFinite(numT)
+                            ? numT
+                            : newDerivedThreshold.trim(),
+                        trueLabel: "Sí",
+                        falseLabel: "No",
+                      };
+                    } else if (newDerivedKind === "quantiles") {
+                      spec = {
+                        kind: "quantiles",
+                        name: cleanName,
+                        sourceVar: newDerivedVarA,
+                        bins: newDerivedBins,
+                      };
+                    } else {
+                      spec = {
+                        kind: "log1p",
+                        name: cleanName,
+                        sourceVar: newDerivedVarA,
+                      };
+                    }
+                    setDerived((prev) => [...prev.filter((d) => d.name !== cleanName), spec]);
+                    toast.success(`Variable calculada «${cleanName}» añadida a los selectores.`);
+                  }}
+                  data-testid="add-derived-var-btn"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#0071E3]/25 bg-[#0071E3]/[0.08] px-2.5 py-1 text-[11px] font-medium text-[#0071E3] hover:bg-[#0071E3]/15 dark:border-[#0A84FF]/30 dark:bg-[#0A84FF]/15 dark:text-[#0A84FF]"
+                >
+                  <Plus className="h-3 w-3" />
+                  Añadir variable calculada
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Dynamic Parameter Form */}
@@ -1492,7 +1960,7 @@ export function AnalysisTab({
                 </label>
                 <select value={secondVar} onChange={(e) => setSecondVar(e.target.value)} className={appleSelectClass}>
                   <option value="">Orden actual de filas</option>
-                  {ds.variables.map((v) => (
+                  {effectiveVars.map((v) => (
                     <option key={v.name} value={v.name}>
                       {v.name}
                     </option>
@@ -1888,8 +2356,8 @@ export function AnalysisTab({
           {(() => {
             const assessment = assessTestAssumptions({
               test: selectedTest,
-              rows: cachedRows,
-              variables: ds.variables,
+              rows: effectiveRows,
+              variables: effectiveVars,
               outcome,
               groupVar,
               secondVar,

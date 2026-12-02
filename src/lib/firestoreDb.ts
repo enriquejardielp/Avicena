@@ -18,6 +18,11 @@ import {
   writeBatch,
 } from "firebase/firestore";
 import { db, handleFirestoreError, OperationType } from "../firebase.ts";
+import {
+  cleanRecordInput,
+  sanitizeFormField,
+} from "../../shared/crfLogic.ts";
+export { cleanRecordInput };
 import { apiPost } from "./api.ts";
 import { sortLevelsSmart } from "./statAssumptions.ts";
 import type {
@@ -279,49 +284,6 @@ function deserializeAnalysis(raw: unknown): AnalysisResult | null {
     ...(obj.provenance ? { provenance: obj.provenance } : {}),
     ...(obj.reproducible_script ? { reproducible_script: obj.reproducible_script } : {}),
   };
-}
-
-export function cleanRecordInput(fields: FormField[], inputData: Record<string, unknown>): Record<string, Cell> {
-  const cleanedRecord: Record<string, Cell> = {};
-  for (const field of fields) {
-    const raw = inputData[field.name];
-    const isEmpty =
-      raw === null ||
-      raw === undefined ||
-      (typeof raw === "string" && raw.trim() === "") ||
-      (Array.isArray(raw) && raw.length === 0);
-
-    if (field.required && isEmpty) {
-      throw new Error(`El campo obligatorio «${field.label}» está vacío.`);
-    }
-    if (isEmpty) {
-      cleanedRecord[field.name] = null;
-      continue;
-    }
-
-    if (field.type === "number") {
-      const num = typeof raw === "number" ? raw : Number(String(raw).replace(",", "."));
-      if (!Number.isFinite(num)) {
-        throw new Error(`«${field.label}» debe ser un valor numérico válido.`);
-      }
-      if (field.min !== null && num < field.min) {
-        throw new Error(`«${field.label}» (${num}) es menor que el mínimo clínico permitido (${field.min}).`);
-      }
-      if (field.max !== null && num > field.max) {
-        throw new Error(`«${field.label}» (${num}) supera el máximo clínico permitido (${field.max}).`);
-      }
-      cleanedRecord[field.name] = Math.round(num * 10000) / 10000;
-    } else if (field.type === "yesno") {
-      const low = String(raw).toLowerCase().trim();
-      cleanedRecord[field.name] =
-        raw === true || raw === 1 || low === "1" || low === "sí" || low === "si" ? 1 : 0;
-    } else if (field.type === "checkbox") {
-      cleanedRecord[field.name] = Array.isArray(raw) ? raw.map(String).join(", ") : String(raw).trim();
-    } else {
-      cleanedRecord[field.name] = String(raw).trim();
-    }
-  }
-  return cleanedRecord;
 }
 
 const SHARD_MAX_SIZE = 500;
@@ -2383,7 +2345,8 @@ export async function createForm(projectId: string, input: FormIn, user: User): 
     const projSnap = await getDoc(doc(db, "projects", projectId));
     if (!projSnap.exists()) throw new Error("Estudio no encontrado.");
     const ownerId = (projSnap.data() as { ownerId: string }).ownerId;
-    const vars = buildFormVariables(input.fields);
+    const cleanFields = input.fields.map(sanitizeFormField);
+    const vars = buildFormVariables(cleanFields);
 
     // Create dataset first so firestore.rules exists(datasets/$(datasetId)) passes for the linked form
     await setDoc(doc(db, "projects", projectId, "datasets", datasetId), {
@@ -2407,7 +2370,7 @@ export async function createForm(projectId: string, input: FormIn, user: User): 
       datasetId,
       name,
       description,
-      fields: input.fields,
+      fields: cleanFields,
       formVersion: 1,
       createdBy: user.uid,
       createdAt: serverTimestamp(),
@@ -2427,7 +2390,7 @@ export async function createForm(projectId: string, input: FormIn, user: User): 
         resourceType: "form",
         resourceId: formId,
         outcome: "SUCCESS",
-        details: { name, fieldCount: input.fields.length, datasetId },
+        details: { name, fieldCount: cleanFields.length, datasetId },
       },
       { strict: true }
     );
@@ -2438,7 +2401,7 @@ export async function createForm(projectId: string, input: FormIn, user: User): 
       dataset_id: datasetId,
       name,
       description,
-      fields: input.fields,
+      fields: cleanFields,
       form_version: 1,
       created_at: new Date().toISOString(),
       record_count: 0,
@@ -2459,10 +2422,11 @@ export async function updateForm(projectId: string, formId: string, input: FormI
   try {
     const existing = await getForm(projectId, formId);
     const nextFormVersion = Number(existing.form_version ?? 1) + 1;
+    const cleanFields = input.fields.map(sanitizeFormField);
     await updateDoc(doc(db, "projects", projectId, "forms", formId), {
       name,
       description,
-      fields: input.fields,
+      fields: cleanFields,
       formVersion: nextFormVersion,
       updatedAt: serverTimestamp(),
     });
@@ -2477,7 +2441,7 @@ export async function updateForm(projectId: string, formId: string, input: FormI
         chunkCount?: number;
         createdAt?: unknown;
       };
-      const formVars = buildFormVariables(input.fields);
+      const formVars = buildFormVariables(cleanFields);
       if (dsData.source === "upload") {
         const formVarMap = new Map(formVars.map((v) => [v.name, v]));
         const preservedExisting = (dsData.variables ?? []).filter((v) => !formVarMap.has(v.name));
@@ -2515,12 +2479,12 @@ export async function updateForm(projectId: string, formId: string, input: FormI
         resourceType: "form",
         resourceId: formId,
         outcome: "SUCCESS",
-        details: { name, formVersion: nextFormVersion, fieldCount: input.fields.length },
+        details: { name, formVersion: nextFormVersion, fieldCount: cleanFields.length },
       },
       { strict: true }
     );
 
-    return { ...existing, name, description, fields: input.fields, form_version: nextFormVersion };
+    return { ...existing, name, description, fields: cleanFields, form_version: nextFormVersion };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

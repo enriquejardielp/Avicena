@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { buildValidatedAnalysisSpec, VALID_TEST_NAMES } from "../shared/analysisSpec.ts";
+import { applyCohortPreparation, buildCohortPrepPythonSnippet } from "../shared/cohortPrep.ts";
 import { buildReproduciblePythonScript, computeDatasetSha256, computeSpecHash } from "../server/analysisProvenance.ts";
 import { signAuditEntry, verifyAuditChain } from "../server/auditChain.ts";
 import { resolveAnalysisPlaceholders, verifyNarrativeAgainstResult } from "../server/narrativeVerifier.ts";
@@ -546,5 +547,123 @@ console.log(JSON.stringify({
       else process.env.AUDIT_HMAC_SECRET = prevAudit;
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("applies declarative subgroup filters & derived clinical variables safely and emits reproducible Python prep", async () => {
+    resetPythonWorkerHealthCacheForTests();
+    const variables: Variable[] = [
+      { name: "edad", label: "Edad", type: "numeric", levels: [] },
+      { name: "peso_kg", label: "Peso", type: "numeric", levels: [] },
+      { name: "talla_cm", label: "Talla", type: "numeric", levels: [] },
+      { name: "pas_pre", label: "PAS Basal", type: "numeric", levels: [] },
+      { name: "pas_post", label: "PAS 12s", type: "numeric", levels: [] },
+      { name: "grupo", label: "Grupo", type: "categorical", levels: ["A", "B"] },
+    ];
+    const rows: Record<string, Cell>[] = [
+      { edad: 35, peso_kg: 65, talla_cm: 170, pas_pre: 130, pas_post: 125, grupo: "A" },
+      { edad: 52, peso_kg: 70, talla_cm: 170, pas_pre: 140, pas_post: 128, grupo: "A" },
+      { edad: 58, peso_kg: 82, talla_cm: 175, pas_pre: 145, pas_post: 130, grupo: "A" },
+      { edad: 66, peso_kg: 76, talla_cm: 168, pas_pre: 150, pas_post: 132, grupo: "A" },
+      { edad: 72, peso_kg: 85, talla_cm: 172, pas_pre: 155, pas_post: 148, grupo: "B" },
+      { edad: 68, peso_kg: 92, talla_cm: 178, pas_pre: 160, pas_post: 156, grupo: "B" },
+      { edad: 61, peso_kg: 88, talla_cm: 174, pas_pre: 152, pas_post: 147, grupo: "B" },
+      { edad: 75, peso_kg: 90, talla_cm: 170, pas_pre: 162, pas_post: 155, grupo: "B" },
+    ];
+
+    const prepSpec = {
+      derived: [
+        { kind: "bmi" as const, name: "imc_calc", weightVar: "peso_kg", heightVar: "talla_cm", heightUnit: "auto" as const },
+        { kind: "arithmetic" as const, name: "delta_pas", leftVar: "pas_post", op: "-" as const, rightType: "var" as const, rightVar: "pas_pre" },
+        { kind: "cut_threshold" as const, name: "mayor_65", sourceVar: "edad", op: ">=" as const, threshold: 65, trueLabel: "Sí", falseLabel: "No" },
+        { kind: "log1p" as const, name: "log_peso", sourceVar: "peso_kg" },
+        { kind: "quantiles" as const, name: "imc_cuartil", sourceVar: "imc_calc", bins: 4 as const },
+      ],
+      filters: [{ field: "edad", op: "gte" as const, value: 50 }],
+    };
+
+    const prepared = applyCohortPreparation(variables, rows, prepSpec);
+    assert.equal(prepared.totalRows, 8);
+    assert.equal(prepared.eligibleRows, 7);
+    assert.equal(prepared.excludedRows, 1);
+    assert.ok(prepared.variables.some((v) => v.name === "imc_calc" && v.type === "numeric"));
+    assert.ok(prepared.variables.some((v) => v.name === "mayor_65" && v.type === "binary"));
+    assert.ok(prepared.variables.some((v) => v.name === "imc_cuartil" && v.type === "ordinal"));
+    // Row with edad=52 has weight=70, height=170cm -> BMI = 70 / 1.7^2 = 24.2215
+    assert.ok(Math.abs(Number(prepared.rows[0].imc_calc) - 24.2215) < 0.01);
+    assert.equal(prepared.rows[0].delta_pas, -12);
+    assert.equal(prepared.rows[0].mayor_65, "No");
+    assert.equal(prepared.rows[2].mayor_65, "Sí");
+
+    const snippet = buildCohortPrepPythonSnippet(prepSpec);
+    assert.ok(snippet.includes("h_m = h_vals / 100.0"));
+    assert.ok(snippet.includes("pd.qcut"));
+
+    // Execute statistical test directly on derived variable + filtered subgroup
+    const env = await executeStatisticalAnalysis({
+      test: "ttest",
+      rows,
+      variables,
+      params: { outcome: "imc_calc", group: "grupo" },
+      prep: prepSpec,
+      pythonBin: "/nonexistent/python-bin",
+      requireVerifiedEngine: false,
+    });
+    assert.equal(env.eligibleRows, 7);
+    assert.equal(env.totalRows, 8);
+    assert.ok(env.result.provenance?.warnings.some((w) => w.includes("Subgrupo filtrado: N=7/8")));
+    assert.ok(env.result.reproducible_script?.includes("Preparación declarativa reproducible"));
+
+    // Empty filtered subgroup throws StatsError
+    await assert.rejects(
+      () =>
+        executeStatisticalAnalysis({
+          test: "ttest",
+          rows,
+          variables,
+          params: { outcome: "pas_pre", group: "grupo" },
+          prep: { filters: [{ field: "edad", op: "gt", value: 120 }], derived: [] },
+          pythonBin: "/nonexistent/python-bin",
+          requireVerifiedEngine: false,
+        }),
+      StatsError
+    );
+  });
+
+  it("verifies multi-step pipeline narratives against all executed step results", () => {
+    const step1 = {
+      test: "missing_analysis" as const,
+      title: "Análisis de datos perdidos",
+      summary: "Completitud global: 98.5% (3 celdas vacías de 200).",
+      tables: [{ title: "Perdidos", columns: ["Variable", "N"], rows: [["pas", 40]], note: "" }],
+      charts: [],
+    };
+    const step2 = {
+      test: "ttest" as const,
+      title: "Prueba t de Student",
+      summary: "t(38) = -3.450, p = 0.001",
+      tables: [{ title: "Grupos", columns: ["Grupo", "Media"], rows: [["A", 142.5], ["B", 128.0]], note: "" }],
+      charts: [],
+    };
+
+    const resolved = resolveAnalysisPlaceholders(
+      "Paso 1: {{pasos[0].summary}} Paso 2: {{pasos[1].summary}}",
+      [step1, step2]
+    );
+    assert.ok(resolved.includes("98.5%"));
+    assert.ok(resolved.includes("t(38) = -3.450"));
+
+    const valid = verifyNarrativeAgainstResult(
+      "La completitud fue del 98.5% (3 celdas vacías de 200) y el grupo A mostró media 142.5 vs 128.0 (p = 0.001).",
+      [step1, step2]
+    );
+    assert.equal(valid.ok, true);
+
+    const invalid = verifyNarrativeAgainstResult(
+      "La completitud fue del 98.5%, pero inventamos una media de 999.9 y p = 0.049.",
+      [step1, step2]
+    );
+    assert.equal(invalid.ok, false);
+    assert.ok(invalid.unverifiedNumbers.includes("999.9"));
+    assert.ok(invalid.unverifiedNumbers.includes("0.049"));
   });
 });

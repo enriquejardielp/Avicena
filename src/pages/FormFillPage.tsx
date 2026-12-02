@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
+  CalendarClock,
   CheckCircle2,
   ClipboardCheck,
   FileText,
@@ -14,6 +15,12 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import {
+  buildLongitudinalTimelines,
+  computeCrfCalculatedValues,
+  evaluateCrfCrossChecks,
+  isCrfFieldVisible,
+} from "../../shared/crfLogic.ts";
 import { FieldInput } from "../components/forms/FieldInput.tsx";
 import { AppShell } from "../components/layout/AppShell.tsx";
 import { ElectronicApprovalModal } from "../components/project/ElectronicApprovalModal.tsx";
@@ -194,10 +201,12 @@ export default function FormFillPage({ projectId, formId }: { projectId?: string
         deidentifiedConfirmed,
       });
 
+      const calculatedSet = new Set(form.fields.filter((f) => Boolean(f.calculated)).map((f) => f.name));
       const appliedKeys: string[] = [];
       setValues((prev) => {
         const next = { ...prev };
         for (const [k, v] of Object.entries(res.appliedValues)) {
+          if (calculatedSet.has(k)) continue;
           if (isFieldEmpty(prev[k]) && !isFieldEmpty(v)) {
             next[k] = v;
             appliedKeys.push(k);
@@ -272,10 +281,16 @@ export default function FormFillPage({ projectId, formId }: { projectId?: string
       toast.error("Indica un motivo de modificación (mínimo 5 caracteres) para conservar el historial.");
       return;
     }
+    const latestComputed = computeCrfCalculatedValues(form.fields, values);
+    const activeViolations = evaluateCrfCrossChecks(form.fields, latestComputed);
+    if (activeViolations.length > 0) {
+      toast.error(activeViolations[0].message);
+      return;
+    }
     setSubmitting(true);
     try {
       if (editingRecord) {
-        await updateFormRecord(resolvedProjectId, form, editingRecord.id, values, user, myRole, {
+        await updateFormRecord(resolvedProjectId, form, editingRecord.id, latestComputed, user, myRole, {
           reason: editReason.trim(),
           status: crfStatus,
           subjectPseudoId: subjectPseudoId.trim() || null,
@@ -283,7 +298,7 @@ export default function FormFillPage({ projectId, formId }: { projectId?: string
         toast.success("Cambios del paciente guardados con nueva versión trazada.");
         setEditingRecord(null);
       } else {
-        await createFormRecord(resolvedProjectId, form, values, user, myRole, {
+        await createFormRecord(resolvedProjectId, form, latestComputed, user, myRole, {
           subjectPseudoId: subjectPseudoId.trim() || null,
           status: crfStatus,
         });
@@ -356,6 +371,10 @@ export default function FormFillPage({ projectId, formId }: { projectId?: string
   const matchedConsentSubject = vaultSubjects.find(
     (s) => s.subject_pseudo_id === subjectPseudoId.trim()
   );
+
+  const computedValues = form ? computeCrfCalculatedValues(form.fields, values) : values;
+  const crossViolations = form ? evaluateCrfCrossChecks(form.fields, computedValues) : [];
+  const longitudinalTimelines = form ? buildLongitudinalTimelines(records, form.fields) : [];
 
   return (
     <AppShell>
@@ -584,25 +603,42 @@ export default function FormFillPage({ projectId, formId }: { projectId?: string
                     </div>
                   </div>
 
-                  {form?.fields.map((field) => (
-                    <FieldInput
-                      key={field.name}
-                      field={field}
-                      value={values[field.name]}
-                      aiFilled={aiFilledKeys.has(field.name)}
-                      onChange={(val) => {
-                        setValues((prev) => ({ ...prev, [field.name]: val }));
-                        if (aiFilledKeys.has(field.name)) {
-                          setAiFilledKeys((prev) => {
-                            const next = new Set(prev);
-                            next.delete(field.name);
-                            return next;
-                          });
-                        }
-                      }}
-                      disabled={submitting}
-                    />
-                  ))}
+                  {form?.fields
+                    .filter((field) => isCrfFieldVisible(field, computedValues))
+                    .map((field) => (
+                      <FieldInput
+                        key={field.name}
+                        field={field}
+                        value={computedValues[field.name]}
+                        aiFilled={aiFilledKeys.has(field.name)}
+                        onChange={(val) => {
+                          setValues((prev) => ({ ...prev, [field.name]: val }));
+                          if (aiFilledKeys.has(field.name)) {
+                            setAiFilledKeys((prev) => {
+                              const next = new Set(prev);
+                              next.delete(field.name);
+                              return next;
+                            });
+                          }
+                        }}
+                        disabled={submitting}
+                      />
+                    ))}
+
+                  {crossViolations.length > 0 && (
+                    <div
+                      data-testid="crf-crosscheck-errors"
+                      className="rounded-xl border border-rose-300/70 bg-rose-50/80 px-4 py-3 text-xs text-rose-800 space-y-1 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200"
+                    >
+                      <div className="font-semibold flex items-center gap-1.5">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        Coherencia clínica requerida antes de guardar:
+                      </div>
+                      {crossViolations.map((v) => (
+                        <div key={`${v.field}-${v.otherField}`}>· {v.message}</div>
+                      ))}
+                    </div>
+                  )}
 
                   {editingRecord && (
                     <div className="space-y-1.5 border-t border-black/[0.06] pt-4 dark:border-white/[0.08]">
@@ -634,7 +670,12 @@ export default function FormFillPage({ projectId, formId }: { projectId?: string
                     )}
                     <button
                       type="submit"
-                      disabled={submitting || !form || (Boolean(editingRecord) && editReason.trim().length < 5)}
+                      disabled={
+                        submitting ||
+                        !form ||
+                        crossViolations.length > 0 ||
+                        (Boolean(editingRecord) && editReason.trim().length < 5)
+                      }
                       data-testid="submit-record-btn"
                       className="inline-flex items-center gap-2 rounded-full bg-emerald-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-emerald-700 disabled:opacity-60 dark:bg-emerald-500 dark:hover:bg-emerald-600"
                     >
@@ -651,8 +692,62 @@ export default function FormFillPage({ projectId, formId }: { projectId?: string
             )}
           </div>
 
-          {/* Right Column: Captured Patient Records with Version History & Workflow Locks */}
-          <div className="lg:col-span-5 space-y-3">
+          {/* Right Column: Longitudinal Visit Windows & Captured Patient Records */}
+          <div className="lg:col-span-5 space-y-4">
+            {longitudinalTimelines.length > 0 && (
+              <div
+                data-testid="longitudinal-timelines-card"
+                className="apple-card rounded-2xl border border-black/[0.06] bg-white p-5 space-y-3 dark:border-white/[0.08] dark:bg-[#141416]"
+              >
+                <div className="flex items-center gap-2">
+                  <CalendarClock className="h-4 w-4 text-[#0071E3] dark:text-[#0A84FF]" />
+                  <h3 className="font-heading text-sm font-semibold tracking-tight text-[#1D1D1F] dark:text-[#F5F5F7]">
+                    Seguimiento longitudinal ({longitudinalTimelines.length} participantes)
+                  </h3>
+                </div>
+                <p className="text-xs text-[#6E6E73] dark:text-[#98989D]">
+                  Cronología automática de visitas respecto a Basal y comprobación de ventanas de protocolo.
+                </p>
+                <div className="max-h-72 overflow-y-auto space-y-3 pr-1">
+                  {longitudinalTimelines.map((tl) => (
+                    <div
+                      key={tl.subjectPseudoId}
+                      className="rounded-xl border border-black/[0.06] bg-[#F5F5F7]/60 p-3 space-y-1.5 text-xs dark:border-white/[0.08] dark:bg-[#1C1C1E]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                          {tl.subjectPseudoId}
+                        </span>
+                        <span className="text-[11px] text-[#6E6E73] dark:text-[#98989D]">
+                          Basal: {tl.baselineDate ?? "sin fecha"}
+                        </span>
+                      </div>
+                      <div className="space-y-1">
+                        {tl.visits.map((v) => (
+                          <div key={v.recordId} className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                            <span className="font-medium text-[#1D1D1F] dark:text-[#E5E5EA]">
+                              {v.visitLabel} {v.visitDate ? `· ${v.visitDate}` : ""}
+                            </span>
+                            <span
+                              className={
+                                v.assessment.status === "en_ventana"
+                                  ? "font-medium text-emerald-700 dark:text-emerald-400"
+                                  : v.assessment.status === "fuera_de_ventana"
+                                    ? "font-semibold text-rose-600 dark:text-rose-400"
+                                    : "text-[#6E6E73] dark:text-[#98989D]"
+                              }
+                            >
+                              {v.assessment.detail}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="apple-card rounded-2xl border border-black/[0.06] bg-white p-5 dark:border-white/[0.08] dark:bg-[#141416]">
               <h3 className="font-heading text-sm font-semibold tracking-tight text-[#1D1D1F] dark:text-[#F5F5F7]">
                 Registros de pacientes capturados ({records.length})

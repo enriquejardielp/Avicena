@@ -1059,6 +1059,46 @@ describe("Avicena — Suite integral de seguridad, privacidad, RBAC y bioestadí
       ],
     });
     assert.equal(dsMetaCheck.hasPii, true);
+    assert.ok(dsMetaCheck.locations?.includes("niveles de «grupo»"));
+
+    // Control negativo de metadatos: nombres de estudios/bases, hospitales, etiquetas clínicas y niveles de texto no deben bloquear por "Posible nombre y apellidos"
+    const cleanTitleCaseMeta = scanDatasetMetadataForPii({
+      ...SYNTH_DATASET,
+      name: "Estudio Hospital Universitario Virgen Macarena",
+      variables: [
+        { name: "dni", label: "DNI", type: "text", levels: ["12345678Z"] },
+        { name: "tfg", label: "Tasa Filtrado Glomerular", type: "numeric", levels: [] },
+        { name: "imc", label: "Índice Masa Corporal", type: "numeric", levels: [] },
+        {
+          name: "diagnostico",
+          label: "Diagnóstico Principal",
+          type: "categorical",
+          levels: ["Accidente Cerebrovascular Isquémico", "Bloqueo Completo Rama"],
+        },
+        {
+          name: "nota_texto",
+          label: "Nota clínica",
+          type: "text",
+          levels: ["Laura Martínez Serrano"],
+        },
+      ],
+    });
+    assert.equal(cleanTitleCaseMeta.hasPii, false);
+
+    const cleanFormMeta = scanFormMetadataForPii("Registro Nacional Insuficiencia Cardiaca", [
+      {
+        name: "centro",
+        label: "Centro Hospitalario Referencia",
+        type: "select",
+        required: false,
+        choices: ["Hospital Clínico San Carlos", "Hospital Ramón Cajal"],
+        min: null,
+        max: null,
+        unit: "",
+        help: "Unidad Cuidados Intensivos",
+      },
+    ]);
+    assert.equal(cleanFormMeta.hasPii, false);
 
     const spacedDni = scanForPii("Documento observado: 12 345 678 Z en nota clínica");
     assert.equal(spacedDni.hasPii, true);

@@ -101,7 +101,7 @@ export function CopilotTab({
   const [streaming, setStreaming] = useState(false);
   const [statusText, setStatusText] = useState("");
   const [streamText, setStreamText] = useState("");
-  const [streamAnalysis, setStreamAnalysis] = useState<AnalysisResult | null>(null);
+  const [streamAnalyses, setStreamAnalyses] = useState<AnalysisResult[]>([]);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -117,14 +117,15 @@ export function CopilotTab({
         "¿Existe diferencia significativa de supervivencia según el brazo de tratamiento?",
         "Genera la Tabla 1 de características basales por brazo",
         "¿El estadio tumoral afecta la supervivencia global?",
+        "Flujo completo: revisa datos perdidos, genera Tabla 1 y ajusta Cox multivariable",
       ];
     }
     if (cols.has("pas_basal") && cols.has("pas_12s")) {
       return [
         "Compara la PAS a las 12 semanas entre Placebo y Fármaco A",
         "Genera la Tabla 1 clínica por grupo de tratamiento",
-        "Calcula la Odds Ratio de evento_cv según diabetes",
-        "¿Qué factores predicen evento_cv en regresión logística multivariable?",
+        "En pacientes de edad ≥ 60 años, calcula la Odds Ratio de evento_cv según diabetes",
+        "Flujo secuencial: calidad de datos, Tabla 1 y regresión logística de evento_cv",
       ];
     }
     if (cols.has("pcr_basal") && cols.has("grupo_gravedad")) {
@@ -132,11 +133,13 @@ export function CopilotTab({
         "Compara la PCR basal entre grupos de gravedad (ANOVA / Kruskal-Wallis)",
         "Genera la Tabla 1 según grupo_gravedad",
         "¿Existe diferencia entre pcr_basal y pcr_6m (medidas pareadas)?",
+        "Flujo completo: datos perdidos, Tabla 1 y comparación de pcr_basal por gravedad",
       ];
     }
     return [
       "Resume las características principales con estadísticos descriptivos",
       "Genera la Tabla 1 de esta cohorte",
+      "Flujo secuencial: analiza datos perdidos y genera Tabla 1 descriptiva",
       "¿Qué pruebas estadísticas recomiendas para estas variables?",
     ];
   }, [ds]);
@@ -157,7 +160,7 @@ export function CopilotTab({
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [messages, streamText, streamAnalysis]);
+  }, [messages, streamText, streamAnalyses]);
 
   const sendMessage = async (textOverride?: string) => {
     const query = (textOverride ?? input).trim();
@@ -178,9 +181,9 @@ export function CopilotTab({
     setStreaming(true);
     setStatusText("Cargando datos de la cohorte…");
     setStreamText("");
-    setStreamAnalysis(null);
+    setStreamAnalyses([]);
 
-    let capturedAnalysis: AnalysisResult | null = null;
+    let capturedAnalyses: AnalysisResult[] = [];
     let capturedDoneMsg: ChatMessage | null = null;
 
     try {
@@ -197,8 +200,8 @@ export function CopilotTab({
         {
           onStatus: (txt) => setStatusText(txt),
           onAnalysis: (res) => {
-            capturedAnalysis = res;
-            setStreamAnalysis(res);
+            capturedAnalyses = [...capturedAnalyses, res];
+            setStreamAnalyses(capturedAnalyses);
           },
           onDelta: (delta) => setStreamText((prev) => prev + delta),
           onError: (errTxt) => toast.error(errTxt),
@@ -210,24 +213,51 @@ export function CopilotTab({
 
       if (capturedDoneMsg) {
         const finalMsg: ChatMessage = capturedDoneMsg;
-        const resolvedAnalysis = finalMsg.analysis ?? capturedAnalysis;
-        setMessages((prev) => [...prev, { ...finalMsg, analysis: resolvedAnalysis }]);
+        const resolvedAnalyses =
+          finalMsg.analyses && finalMsg.analyses.length > 0
+            ? finalMsg.analyses
+            : capturedAnalyses.length > 0
+              ? capturedAnalyses
+              : finalMsg.analysis
+                ? [finalMsg.analysis]
+                : [];
+        const primaryAnalysis =
+          finalMsg.analysis ?? resolvedAnalyses[resolvedAnalyses.length - 1] ?? null;
+
+        setMessages((prev) => [
+          ...prev,
+          { ...finalMsg, analysis: primaryAnalysis, analyses: resolvedAnalyses },
+        ]);
 
         if (user.emailVerified) {
-          void saveChatMessage(projectId, ds.id, "assistant", finalMsg.content, resolvedAnalysis, user).catch(() => {});
-          if (resolvedAnalysis) {
-            try {
-              const saved = await saveAnalysisToProject(
-                projectId,
-                freshDs,
-                resolvedAnalysis,
-                { source: "copilot", interpretation: finalMsg.content },
-                user
+          void saveChatMessage(projectId, ds.id, "assistant", finalMsg.content, primaryAnalysis, user).catch(() => {});
+          if (resolvedAnalyses.length > 0) {
+            let savedAny = false;
+            for (let i = 0; i < resolvedAnalyses.length; i++) {
+              try {
+                const saved = await saveAnalysisToProject(
+                  projectId,
+                  freshDs,
+                  resolvedAnalyses[i],
+                  {
+                    source: "copilot",
+                    ...(resolvedAnalyses.length > 1 ? { pipelineStep: i + 1, pipelineTotal: resolvedAnalyses.length } : {}),
+                    interpretation: finalMsg.content,
+                  },
+                  user
+                );
+                onAnalysisSaved?.(saved);
+                savedAny = true;
+              } catch {
+                // Non-fatal
+              }
+            }
+            if (savedAny) {
+              toast.success(
+                resolvedAnalyses.length > 1
+                  ? `${resolvedAnalyses.length} pasos del flujo guardados automáticamente en «Análisis guardados».`
+                  : "Análisis del asistente guardado automáticamente en «Análisis guardados»."
               );
-              onAnalysisSaved?.(saved);
-              toast.success("Análisis del asistente guardado automáticamente en «Análisis guardados».");
-            } catch {
-              // Non-fatal
             }
           }
         }
@@ -235,6 +265,7 @@ export function CopilotTab({
     } catch (err) {
       const msg = errMsg(err, "Error al comunicarse con el asistente IA.");
       toast.error(msg);
+      const lastAnalysis = capturedAnalyses[capturedAnalyses.length - 1] ?? null;
       setMessages((prev) => [
         ...prev,
         {
@@ -243,7 +274,8 @@ export function CopilotTab({
           user_id: user.uid,
           role: "assistant",
           content: msg,
-          analysis: capturedAnalysis,
+          analysis: lastAnalysis,
+          analyses: capturedAnalyses.length ? capturedAnalyses : undefined,
           created_at: new Date().toISOString(),
         },
       ]);
@@ -251,7 +283,7 @@ export function CopilotTab({
       setStreaming(false);
       setStatusText("");
       setStreamText("");
-      setStreamAnalysis(null);
+      setStreamAnalyses([]);
     }
   };
 
@@ -391,53 +423,75 @@ export function CopilotTab({
           </div>
         )}
 
-        {messages.map((m) => (
-          <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
-            {m.role === "user" ? (
-              <div className="max-w-2xl rounded-2xl bg-[#0071E3] px-4 py-2.5 text-sm text-white dark:bg-[#0A84FF]">
-                {m.content}
-              </div>
-            ) : (
-              <div className="w-full max-w-4xl space-y-4 rounded-2xl border border-black/[0.06] bg-[#F5F5F7]/60 p-4 sm:p-5 dark:border-white/[0.08] dark:bg-[#1C1C1E]/60">
-                {m.analysis && <ResultView result={m.analysis} compact />}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[#86868B] dark:text-[#98989D]">
-                      Interpretación clínica
-                    </span>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        try {
-                          await copyMarkdownToClipboard(m.content);
-                          setCopiedMsgId(m.id);
-                          setTimeout(() => setCopiedMsgId(null), 2000);
-                          toast.success("Interpretación copiada para pegar en Word.");
-                        } catch {
-                          toast.error("No se pudo copiar el texto.");
-                        }
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-white px-3 py-1 text-xs font-medium text-[#1D1D1F] transition hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#141416] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
-                    >
-                      {copiedMsgId === m.id ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5 text-[#6E6E73] dark:text-[#98989D]" />
-                      )}
-                      {copiedMsgId === m.id ? "Copiado" : "Copiar texto"}
-                    </button>
-                  </div>
-                  <SimpleMarkdown text={m.content} />
+        {messages.map((m) => {
+          const stepResults =
+            m.analyses && m.analyses.length > 0 ? m.analyses : m.analysis ? [m.analysis] : [];
+          return (
+            <div key={m.id} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
+              {m.role === "user" ? (
+                <div className="max-w-2xl rounded-2xl bg-[#0071E3] px-4 py-2.5 text-sm text-white dark:bg-[#0A84FF]">
+                  {m.content}
                 </div>
-              </div>
-            )}
-          </div>
-        ))}
+              ) : (
+                <div className="w-full max-w-4xl space-y-4 rounded-2xl border border-black/[0.06] bg-[#F5F5F7]/60 p-4 sm:p-5 dark:border-white/[0.08] dark:bg-[#1C1C1E]/60">
+                  {stepResults.map((res, idx) => (
+                    <div key={`${m.id}-step-${idx}`} className="space-y-2">
+                      {stepResults.length > 1 && (
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-[#0071E3] dark:text-[#0A84FF]">
+                          Paso {idx + 1} de {stepResults.length} · {res.title}
+                        </div>
+                      )}
+                      <ResultView result={res} compact />
+                    </div>
+                  ))}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[#86868B] dark:text-[#98989D]">
+                        Interpretación clínica
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await copyMarkdownToClipboard(m.content);
+                            setCopiedMsgId(m.id);
+                            setTimeout(() => setCopiedMsgId(null), 2000);
+                            toast.success("Interpretación copiada para pegar en Word.");
+                          } catch {
+                            toast.error("No se pudo copiar el texto.");
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-white px-3 py-1 text-xs font-medium text-[#1D1D1F] transition hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#141416] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
+                      >
+                        {copiedMsgId === m.id ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5 text-[#6E6E73] dark:text-[#98989D]" />
+                        )}
+                        {copiedMsgId === m.id ? "Copiado" : "Copiar texto"}
+                      </button>
+                    </div>
+                    <SimpleMarkdown text={m.content} />
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
 
         {streaming && (
           <div className="w-full max-w-4xl space-y-4 rounded-2xl border border-[#0071E3]/25 bg-[#0071E3]/[0.04] p-4 sm:p-5 dark:border-[#0A84FF]/30 dark:bg-[#0A84FF]/[0.06]">
             {statusText && <div className="text-xs font-medium text-[#0071E3] dark:text-[#0A84FF]">{statusText}</div>}
-            {streamAnalysis && <ResultView result={streamAnalysis} compact />}
+            {streamAnalyses.map((res, idx) => (
+              <div key={`stream-step-${idx}`} className="space-y-2">
+                {streamAnalyses.length > 1 && (
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#0071E3] dark:text-[#0A84FF]">
+                    Paso {idx + 1} · {res.title}
+                  </div>
+                )}
+                <ResultView result={res} compact />
+              </div>
+            ))}
             {streamText && <SimpleMarkdown text={streamText} />}
           </div>
         )}

@@ -7,6 +7,11 @@ import {
   extractReferencedVariables,
   type AnalysisSpec,
 } from "../shared/analysisSpec.ts";
+import {
+  applyCohortPreparation,
+  buildCohortPrepPythonSnippet,
+  type CohortPreparationSpec,
+} from "../shared/cohortPrep.ts";
 import type { AnalysisResult, Cell, TestName, Variable } from "../src/lib/types.ts";
 import {
   buildReproduciblePythonScript,
@@ -29,6 +34,7 @@ export interface ExecuteAnalysisOptions {
   rows: Record<string, Cell>[];
   variables: Variable[];
   params: Record<string, unknown>;
+  prep?: CohortPreparationSpec;
   specOptions?: {
     seed?: number;
     alpha?: number;
@@ -43,6 +49,9 @@ export interface ExecutedAnalysisEnvelope {
   spec: AnalysisSpec;
   specHash: string;
   datasetSha256: string;
+  totalRows: number;
+  eligibleRows: number;
+  prepSummary: string;
   result: AnalysisResult;
 }
 
@@ -223,7 +232,39 @@ export async function executeStatisticalAnalysis(
     throw err;
   }
 
-  const datasetSha256 = computeDatasetSha256(input.variables, input.rows);
+  let prepResult;
+  try {
+    prepResult = applyCohortPreparation(input.variables, input.rows, input.prep);
+  } catch (err) {
+    if (err instanceof ZodError) {
+      const msg = err.issues.map((i) => i.message).join("; ");
+      throw new StatsError(`Preparación de cohorte no válida: ${msg}`);
+    }
+    throw err;
+  }
+
+  if (spec.test !== "sample_size" && !(spec.test === "multiple_testing" && spec.params.mode === "pvalues") && prepResult.eligibleRows === 0) {
+    throw new StatsError("Ningún registro cumple los filtros de subgrupo seleccionados (N = 0).");
+  }
+
+  const effectiveVars = prepResult.variables;
+  const effectiveRows = prepResult.rows;
+  const prepSnippet = buildCohortPrepPythonSnippet(input.prep);
+  const attachPrepToScript = (script?: string): string | undefined => {
+    if (!script) return script;
+    if (!prepSnippet) return script;
+    return `${prepSnippet}\n${script}`;
+  };
+  const attachPrepSummary = (res: AnalysisResult): AnalysisResult => {
+    if (!prepResult.prepSummary) return res;
+    const warnings = [prepResult.prepSummary, ...(res.provenance?.warnings ?? [])];
+    return {
+      ...res,
+      provenance: res.provenance ? { ...res.provenance, warnings } : res.provenance,
+    };
+  };
+
+  const datasetSha256 = computeDatasetSha256(effectiveVars, effectiveRows);
   const specHash = computeSpecHash(spec);
   const requireVerified =
     input.requireVerifiedEngine ??
@@ -232,7 +273,7 @@ export async function executeStatisticalAnalysis(
   const pythonReady = await probePythonWorkerHealth(input.pythonBin);
   if (pythonReady) {
     const bin = resolvePythonBin(input.pythonBin);
-    const projected = projectMinimalDataForWorker(spec, input.variables, input.rows);
+    const projected = projectMinimalDataForWorker(spec, effectiveVars, effectiveRows);
     const workerPayload = JSON.stringify({
       spec,
       spec_hash: specHash,
@@ -255,7 +296,13 @@ export async function executeStatisticalAnalysis(
             spec,
             specHash,
             datasetSha256,
-            result: parsed.result,
+            totalRows: prepResult.totalRows,
+            eligibleRows: prepResult.eligibleRows,
+            prepSummary: prepResult.prepSummary,
+            result: attachPrepSummary({
+              ...parsed.result,
+              reproducible_script: attachPrepToScript(parsed.result.reproducible_script),
+            }),
           };
         }
         if (parsed.code === "STATS_ERROR" || parsed.code === "INVALID_INPUT") {
@@ -267,16 +314,19 @@ export async function executeStatisticalAnalysis(
               `La prueba '${spec.test}' aún no está habilitada en el motor Python verificado.`
             );
           }
-          const legacy = runStatTest(input.test, input.rows, input.variables, spec.params as Record<string, unknown>);
+          const legacy = runStatTest(input.test, effectiveRows, effectiveVars, spec.params as Record<string, unknown>);
           return {
             spec,
             specHash,
             datasetSha256,
-            result: {
+            totalRows: prepResult.totalRows,
+            eligibleRows: prepResult.eligibleRows,
+            prepSummary: prepResult.prepSummary,
+            result: attachPrepSummary({
               ...legacy,
               reproducible_script:
-                legacy.reproducible_script ??
-                buildReproduciblePythonScript(spec, specHash, datasetSha256),
+                attachPrepToScript(legacy.reproducible_script) ??
+                buildReproduciblePythonScript(spec, specHash, datasetSha256, prepSnippet),
               provenance: buildTsLegacyProvenance({
                 spec,
                 datasetSha256,
@@ -285,7 +335,7 @@ export async function executeStatisticalAnalysis(
                   `La prueba '${spec.test}' utilizó el motor TS de transición en esta fase.`,
                 ],
               }),
-            },
+            }),
           };
         }
       }
@@ -312,24 +362,27 @@ export async function executeStatisticalAnalysis(
 
   const legacyResult = runStatTest(
     input.test,
-    input.rows,
-    input.variables,
+    effectiveRows,
+    effectiveVars,
     spec.params as Record<string, unknown>
   );
   return {
     spec,
     specHash,
     datasetSha256,
-    result: {
+    totalRows: prepResult.totalRows,
+    eligibleRows: prepResult.eligibleRows,
+    prepSummary: prepResult.prepSummary,
+    result: attachPrepSummary({
       ...legacyResult,
       reproducible_script:
-        legacyResult.reproducible_script ??
-        buildReproduciblePythonScript(spec, specHash, datasetSha256),
+        attachPrepToScript(legacyResult.reproducible_script) ??
+        buildReproduciblePythonScript(spec, specHash, datasetSha256, prepSnippet),
       provenance: buildTsLegacyProvenance({
         spec,
         datasetSha256,
         specHash,
       }),
-    },
+    }),
   };
 }

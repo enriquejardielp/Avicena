@@ -8,6 +8,7 @@ import {
   type Part,
 } from "@google/genai";
 import { VALID_TEST_NAMES } from "../shared/analysisSpec.ts";
+import type { CohortFilterRule, CohortPreparationSpec, DerivedVariableSpec } from "../shared/cohortPrep.ts";
 import type { AnalysisResult, Cell, ChatMessage, Dataset, TestName, Variable } from "../src/lib/types.ts";
 import { redactSensitiveText } from "./logger.ts";
 import { verifyNarrativeAgainstResult } from "./narrativeVerifier.ts";
@@ -87,8 +88,86 @@ const RUN_STAT_TEST_DECLARATION: FunctionDeclaration = {
       q: { type: Type.NUMBER, description: "Orden MA para ts_arima." },
       forecast_steps: { type: Type.NUMBER, description: "Horizonte de pronóstico para ts_arima." },
       auto_order: { type: Type.BOOLEAN, description: "Selección automática (AIC/BIC) en ts_arima." },
+      filters: {
+        type: Type.ARRAY,
+        description: "Filtros declarativos opcionales de subgrupo (ej. edad > 65, sexo == Mujer) evaluados en servidor sin enviar filas al LLM.",
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            field: { type: Type.STRING },
+            op: { type: Type.STRING, enum: ["eq", "neq", "gt", "gte", "lt", "lte", "contains", "in", "not_empty", "empty"] },
+            value: { type: Type.STRING },
+          },
+          required: ["field", "op"],
+        },
+      },
+      derived: {
+        type: Type.ARRAY,
+        description: "Variables derivadas declarativas opcionales (bmi, arithmetic, cut_threshold, quantiles, log1p) calculadas en servidor.",
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            kind: { type: Type.STRING, enum: ["bmi", "arithmetic", "cut_threshold", "quantiles", "log1p"] },
+            name: { type: Type.STRING },
+            label: { type: Type.STRING },
+            weightVar: { type: Type.STRING },
+            heightVar: { type: Type.STRING },
+            leftVar: { type: Type.STRING },
+            op: { type: Type.STRING, enum: ["+", "-", "*", "/", ">=", ">", "<=", "<", "=="] },
+            rightType: { type: Type.STRING, enum: ["var", "const"] },
+            rightVar: { type: Type.STRING },
+            rightConst: { type: Type.NUMBER },
+            sourceVar: { type: Type.STRING },
+            threshold: { type: Type.STRING },
+            bins: { type: Type.NUMBER },
+          },
+          required: ["kind", "name"],
+        },
+      },
     },
     required: ["test"],
+  },
+};
+
+const RUN_ANALYSIS_PIPELINE_DECLARATION: FunctionDeclaration = {
+  name: "run_analysis_pipeline",
+  description:
+    "Ejecuta un flujo bioestadístico multi-paso (hasta 4 pasos encadenados sobre la misma cohorte o subgrupo filtrado, ej. missing_analysis -> table1 -> logreg). Cada paso corre en el motor determinista de Avicena.",
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      filters: RUN_STAT_TEST_DECLARATION.parameters!.properties!.filters,
+      derived: RUN_STAT_TEST_DECLARATION.parameters!.properties!.derived,
+      steps: {
+        type: Type.ARRAY,
+        description: "Lista ordenada de 2 a 4 pruebas estadísticas a ejecutar en secuencia.",
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            step_label: { type: Type.STRING, description: "Título breve del paso clínico (ej. 'Auditoría de perdidos')." },
+            test: { type: Type.STRING, enum: VALID_TESTS },
+            outcome: { type: Type.STRING },
+            group: { type: Type.STRING },
+            predictors: { type: Type.ARRAY, items: { type: Type.STRING } },
+            vars: { type: Type.ARRAY, items: { type: Type.STRING } },
+            var: { type: Type.STRING },
+            var1: { type: Type.STRING },
+            var2: { type: Type.STRING },
+            row: { type: Type.STRING },
+            col: { type: Type.STRING },
+            time: { type: Type.STRING },
+            event: { type: Type.STRING },
+            exposure: { type: Type.STRING },
+            marker: { type: Type.STRING },
+            test_var: { type: Type.STRING },
+            gold_standard: { type: Type.STRING },
+            method: { type: Type.STRING },
+          },
+          required: ["test"],
+        },
+      },
+    },
+    required: ["steps"],
   },
 };
 
@@ -248,7 +327,51 @@ function normalizeArgsForDataset(args: Record<string, unknown>, variables: Varia
   if (Array.isArray(out.vars)) {
     out.vars = resolveVarArray(out.vars, variables);
   }
+  delete out.filters;
+  delete out.derived;
+  delete out.step_label;
   return out;
+}
+
+function normalizePrepForDataset(rawArgs: Record<string, unknown>, variables: Variable[]): CohortPreparationSpec | undefined {
+  const rawFilters = Array.isArray(rawArgs.filters) ? rawArgs.filters : [];
+  const rawDerived = Array.isArray(rawArgs.derived) ? rawArgs.derived : [];
+  if (!rawFilters.length && !rawDerived.length) return undefined;
+
+  const derived: DerivedVariableSpec[] = [];
+  for (const d of rawDerived) {
+    if (!d || typeof d !== "object") continue;
+    const rec = { ...(d as Record<string, unknown>) };
+    if (typeof rec.name === "string") {
+      rec.name = rec.name.replace(/[^a-zA-Z0-9_]/g, "_").replace(/^([^a-zA-Z])/, "v_$1");
+    }
+    for (const k of ["weightVar", "heightVar", "leftVar", "rightVar", "sourceVar"]) {
+      if (typeof rec[k] === "string" && rec[k]) rec[k] = resolveVarName(rec[k], variables);
+    }
+    if (rec.kind === "cut_threshold" && rec.threshold !== undefined) {
+      const n = Number(String(rec.threshold).replace(",", "."));
+      if (Number.isFinite(n) && String(rec.threshold).trim() !== "") rec.threshold = n;
+    }
+    if (rec.kind === "quantiles" && rec.bins !== undefined) {
+      const b = Number(rec.bins);
+      rec.bins = b === 2 || b === 3 || b === 4 ? b : 4;
+    }
+    derived.push(rec as DerivedVariableSpec);
+  }
+
+  const filters: CohortFilterRule[] = [];
+  for (const f of rawFilters) {
+    if (!f || typeof f !== "object") continue;
+    const rec = { ...(f as Record<string, unknown>) };
+    if (typeof rec.field === "string") rec.field = resolveVarName(rec.field, variables);
+    if (rec.value !== undefined && typeof rec.value === "string" && ["gt", "gte", "lt", "lte"].includes(String(rec.op))) {
+      const n = Number(rec.value.replace(",", "."));
+      if (Number.isFinite(n)) rec.value = n;
+    }
+    filters.push(rec as CohortFilterRule);
+  }
+
+  return { filters, derived };
 }
 
 function normalizeTestName(raw: unknown): TestName | null {
@@ -326,21 +449,23 @@ function wantsDataAnalysis(userMessage: string, ds: Dataset): boolean {
 const COPILOT_SYSTEM = `Eres el Copiloto Bioestadístico de Avicena. Trabajas DIRECTAMENTE sobre la base de datos activa del investigador.
 
 REGLAS CRÍTICAS:
-1. Tienes la herramienta \`run_statistical_test\` conectada al motor estadístico real de Avicena.
-2. SIEMPRE que el usuario pida un análisis, comparación, supervivencia (Kaplan-Meier / Log-Rank / Cox), mortalidad, Tabla 1, regresión, correlación, ROC, diagnóstico, OR/RR, frecuencias, descriptivos o tamaño muestral, DEBES llamar primero a \`run_statistical_test\` usando los nombres de variable EXACTOS del esquema proporcionado.
+1. Tienes dos herramientas conectadas al motor estadístico real de Avicena:
+   - \`run_statistical_test\`: para una prueba estadística puntual (con soporte opcional de filtros de subgrupo \`filters\` y variables derivadas \`derived\`).
+   - \`run_analysis_pipeline\`: para flujos multi-paso completos (ej. auditoría de perdidos/outliers -> Tabla 1 -> contraste o regresión).
+2. SIEMPRE que el usuario pida un análisis, subgrupo filtrado ("en mayores de 65 años", "solo diabéticos"), variable calculada ("calcula IMC y compáralo"), flujo completo o múltiples pruebas seguidas, DEBES llamar primero a \`run_statistical_test\` o \`run_analysis_pipeline\` usando los nombres de variable EXACTOS del esquema proporcionado.
 3. RIGOR PARAMÉTRICO vs. NO PARAMÉTRICO Y VARIABLES ORDINALES:
    - NUNCA apliques pruebas paramétricas puras (\`ttest\`, correlación \`pearson\`) por defecto sobre variables **ordinales** (escalas clínicas, EVA/VAS, NYHA, ECOG, Likert, estadios, gravedad) ni cuando los datos incumplan normalidad (Shapiro-Wilk p < 0.05) o tengan muestras pequeñas asimétricas.
    - Para comparar 2 grupos en variables **ordinales** o no normales usa \`mannwhitney\`; para ≥3 grupos usa \`anova\` (y reporta prioritariamente Kruskal-Wallis H y medianas/RIC cuando haya ordinalidad o Shapiro-Wilk p < 0.05); para medidas repetidas usa \`paired_ttest\` (priorizando Wilcoxon) o \`friedman\`; para correlación con variables ordinales o no normales usa \`correlation\` con \`"method": "spearman"\`.
    - Si una ejecución devuelve alertas \`⚠\` de normalidad/ordinalidad, prioriza la alternativa no paramétrica correspondiente y explícalo claramente al investigador.
-4. NUNCA respondas "no has adjuntado los cálculos", NUNCA pidas al usuario que pegue resultados ni le sugieras usar software estadístico externo: Avicena ejecuta los cálculos directamente mediante \`run_statistical_test\`.
-5. Si la herramienta devuelve un error por nombre de variable o parámetro, corrígelo y vuelve a llamar a \`run_statistical_test\`.
-6. Una vez recibidos los resultados reales de \`run_statistical_test\`, interpreta los hallazgos en español claro y riguroso:
-   - Reporta únicamente las cifras exactas devueltas por la herramienta (o marcadores \`{{resultado.summary}}\`, \`{{resultado.tables[0].rows[0][0]}}\`). NUNCA calcules, redondees por tu cuenta ni inventes números que no aparezcan literalmente en los resultados calculados; un verificador automático bloqueará cualquier cifra no presente en la salida del motor.
-   - Comenta supuestos estadísticos (normalidad Shapiro-Wilk, escala ordinal vs continua, N, eventos, confusión, riesgos proporcionales o sobredispersión cuando aplique).
-   - Sugiere el siguiente paso analítico que se puede ejecutar directamente en Avicena.
+4. NUNCA respondas "no has adjuntado los cálculos", NUNCA pidas al usuario que pegue resultados ni le sugieras usar software estadístico externo: Avicena ejecuta los cálculos directamente en su motor aislado.
+5. Si la herramienta devuelve un error por nombre de variable o parámetro, corrígelo y vuelve a llamarla.
+6. Una vez recibidos los resultados reales, interpreta los hallazgos en español claro y riguroso:
+   - Reporta únicamente las cifras exactas devueltas por la herramienta (o marcadores \`{{resultado.summary}}\`, \`{{pasos[0].summary}}\`, \`{{resultado.tables[0].rows[0][0]}}\`). NUNCA calcules, redondees por tu cuenta ni inventes números que no aparezcan literalmente en los resultados calculados; un verificador automático bloqueará cualquier cifra no presente en la salida del motor.
+   - Comenta supuestos estadísticos (normalidad Shapiro-Wilk, escala ordinal vs continua, N elegible tras filtros, eventos, confusión, riesgos proporcionales o sobredispersión cuando aplique).
+   - Sugiere el siguiente paso analítico ejecutable directamente en Avicena.
    - Usa markdown limpio (###, viñetas, **negritas**) sin signos $ de LaTeX (escribe p < 0.001, χ², η², IC 95% directamente).
 
-Guía de pruebas disponibles en \`run_statistical_test\`:
+Guía de pruebas disponibles:
 ${TEST_DOCS}`;
 
 export interface StreamCallbacks {
@@ -356,24 +481,27 @@ export async function runGeminiCopilot(
   pastMessages: ChatMessage[],
   userMessage: string,
   cb: StreamCallbacks
-): Promise<{ content: string; analysis: AnalysisResult | null }> {
-  const userScan = scanForPii(userMessage);
+): Promise<{ content: string; analysis: AnalysisResult | null; analyses: AnalysisResult[] }> {
+  const userScan = scanForPii(userMessage, { includeUnlabeledNameHeuristic: false });
   if (userScan.hasPii) {
     const blockedMsg = `Consulta bloqueada por protección de datos (RGPD): se detectaron posibles identificadores personales (${userScan.labels.join(", ")}). Elimina cualquier dato identificativo antes de consultar al Asistente IA externo.`;
     cb.onError(blockedMsg);
     return {
       content: blockedMsg,
       analysis: null,
+      analyses: [],
     };
   }
 
   const metaScan = scanDatasetMetadataForPii(dataset);
   if (metaScan.hasPii) {
-    const blockedMsg = `Consulta bloqueada por protección de datos (RGPD): se detectaron posibles identificadores personales en los metadatos del estudio o variables (${metaScan.labels.join(", ")}). Desidentifica nombres de estudio, etiquetas o niveles categóricos antes de usar el Asistente IA externo.`;
+    const locSuffix = metaScan.locations?.length ? ` Ubicación: ${metaScan.locations.slice(0, 4).join(", ")}.` : "";
+    const blockedMsg = `Consulta bloqueada por protección de datos (RGPD): se detectaron posibles identificadores personales en los metadatos del estudio o variables (${metaScan.labels.join(", ")}).${locSuffix} Desidentifica esas etiquetas o niveles categóricos antes de usar el Asistente IA externo.`;
     cb.onError(blockedMsg);
     return {
       content: blockedMsg,
       analysis: null,
+      analyses: [],
     };
   }
 
@@ -388,20 +516,24 @@ export async function runGeminiCopilot(
       content:
         "No se pudo conectar con el servicio de IA porque falta configurar `GEMINI_API_KEY` en Settings > Secrets.",
       analysis: null,
+      analyses: [],
     };
   }
 
-  const historyScan = scanForPii(pastMessages.map((m) => m.content).join("\n"));
+  const historyScan = scanForPii(pastMessages.map((m) => m.content).join("\n"), {
+    includeUnlabeledNameHeuristic: false,
+  });
   const safePastMessages = historyScan.hasPii ? [] : pastMessages;
 
   const contextText = `Base de datos activa: «${dataset.name}» (N=${rows.length} registros).\nVariables clínicas disponibles:\n${buildSchemaDescription(dataset)}\n\nConversación previa:\n${formatHistory(safePastMessages) || "(ninguna)"}\n\nSolicitud del investigador: ${userMessage}`;
 
   let primaryAnalysis: AnalysisResult | null = null;
+  const executedAnalyses: AnalysisResult[] = [];
   const forceAnalysis = wantsDataAnalysis(userMessage, dataset);
   const contents: Content[] = [{ role: "user", parts: [{ text: contextText }] }];
 
   try {
-    cb.onStatus(forceAnalysis ? "Seleccionando la prueba estadística adecuada…" : "Analizando la consulta…");
+    cb.onStatus(forceAnalysis ? "Seleccionando la estrategia bioestadística adecuada…" : "Analizando la consulta…");
 
     let needsStreamingInterpretation = false;
     let directTextAnswer = "";
@@ -421,11 +553,13 @@ export async function runGeminiCopilot(
             contents,
             config: {
               systemInstruction: COPILOT_SYSTEM,
-              tools: [{ functionDeclarations: [RUN_STAT_TEST_DECLARATION] }],
+              tools: [{ functionDeclarations: [RUN_STAT_TEST_DECLARATION, RUN_ANALYSIS_PIPELINE_DECLARATION] }],
               toolConfig: {
                 functionCallingConfig: {
                   mode,
-                  ...(mode === FunctionCallingConfigMode.ANY ? { allowedFunctionNames: ["run_statistical_test"] } : {}),
+                  ...(mode === FunctionCallingConfigMode.ANY
+                    ? { allowedFunctionNames: ["run_statistical_test", "run_analysis_pipeline"] }
+                    : {}),
                 },
               },
               ...(model === PRIMARY_MODEL ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
@@ -452,6 +586,84 @@ export async function runGeminiCopilot(
 
       for (const call of calls) {
         const rawArgs = (call.args ?? {}) as Record<string, unknown>;
+        const prep = normalizePrepForDataset(rawArgs, dataset.variables);
+
+        if (call.name === "run_analysis_pipeline") {
+          const rawSteps = Array.isArray(rawArgs.steps) ? rawArgs.steps.slice(0, 4) : [];
+          if (!rawSteps.length) {
+            anyErrorInRound = true;
+            fnResponseParts.push({
+              functionResponse: {
+                id: call.id,
+                name: "run_analysis_pipeline",
+                response: { ok: false, error: "Debes incluir entre 1 y 4 pasos en `steps`." },
+              },
+            });
+            continue;
+          }
+
+          const stepOutputs: Array<Record<string, unknown>> = [];
+          for (let sIdx = 0; sIdx < rawSteps.length; sIdx++) {
+            const stepRaw = (rawSteps[sIdx] ?? {}) as Record<string, unknown>;
+            const stepTest = normalizeTestName(stepRaw.test);
+            const stepLabel = typeof stepRaw.step_label === "string" ? stepRaw.step_label.trim() : "";
+            if (!stepTest) {
+              anyErrorInRound = true;
+              stepOutputs.push({ paso: sIdx + 1, ok: false, error: `Prueba no reconocida: ${String(stepRaw.test)}` });
+              continue;
+            }
+            const cleanStepParams = normalizeArgsForDataset(stepRaw, dataset.variables);
+            cb.onStatus(`Flujo paso ${sIdx + 1}/${rawSteps.length}: ejecutando ${stepTest}…`);
+            try {
+              const env = await executeStatisticalAnalysis({
+                test: stepTest,
+                rows,
+                variables: dataset.variables,
+                params: cleanStepParams,
+                prep,
+              });
+              const computed: AnalysisResult = stepLabel
+                ? { ...env.result, title: `${stepLabel} — ${env.result.title}` }
+                : env.result;
+              primaryAnalysis = computed;
+              executedAnalyses.push(computed);
+              cb.onAnalysis(computed);
+              stepOutputs.push({
+                paso: sIdx + 1,
+                ok: true,
+                n_elegible: env.eligibleRows,
+                preparacion: env.prepSummary || undefined,
+                resultado: {
+                  prueba: computed.test,
+                  titulo: computed.title,
+                  resumen: computed.summary,
+                  tablas: computed.tables,
+                },
+              });
+            } catch (err) {
+              anyErrorInRound = true;
+              stepOutputs.push({
+                paso: sIdx + 1,
+                ok: false,
+                prueba: stepTest,
+                error: err instanceof StatsError ? err.message : "No se pudo ejecutar este paso.",
+              });
+            }
+          }
+
+          fnResponseParts.push({
+            functionResponse: {
+              id: call.id,
+              name: "run_analysis_pipeline",
+              response: {
+                ok: stepOutputs.some((s) => s.ok === true),
+                pasos: stepOutputs,
+              },
+            },
+          });
+          continue;
+        }
+
         const testName = normalizeTestName(rawArgs.test);
 
         if (!testName) {
@@ -478,9 +690,11 @@ export async function runGeminiCopilot(
             rows,
             variables: dataset.variables,
             params: cleanParams,
+            prep,
           });
           const computed = envelope.result;
           primaryAnalysis = computed;
+          executedAnalyses.push(computed);
           cb.onAnalysis(computed);
           fnResponseParts.push({
             functionResponse: {
@@ -488,6 +702,8 @@ export async function runGeminiCopilot(
               name: call.name ?? "run_statistical_test",
               response: {
                 ok: true,
+                n_elegible: envelope.eligibleRows,
+                preparacion: envelope.prepSummary || undefined,
                 resultado: {
                   prueba: computed.test,
                   titulo: computed.title,
@@ -535,6 +751,7 @@ export async function runGeminiCopilot(
       return {
         content: directTextAnswer,
         analysis: primaryAnalysis,
+        analyses: executedAnalyses,
       };
     }
 
@@ -550,7 +767,7 @@ export async function runGeminiCopilot(
               systemInstruction: COPILOT_SYSTEM,
               ...(useTools
                 ? {
-                    tools: [{ functionDeclarations: [RUN_STAT_TEST_DECLARATION] }],
+                    tools: [{ functionDeclarations: [RUN_STAT_TEST_DECLARATION, RUN_ANALYSIS_PIPELINE_DECLARATION] }],
                     toolConfig: {
                       functionCallingConfig: {
                         mode: FunctionCallingConfigMode.NONE,
@@ -572,21 +789,22 @@ export async function runGeminiCopilot(
     try {
       fullText = await collectInterpretation(contents, true);
     } catch (streamErr) {
-      if (!primaryAnalysis) throw streamErr;
-      const summaryPrompt = `${contextText}\n\nResultados reales ya ejecutados por Avicena (${primaryAnalysis.title}):\n${JSON.stringify(
-        {
-          prueba: primaryAnalysis.test,
-          titulo: primaryAnalysis.title,
-          resumen: primaryAnalysis.summary,
-          tablas: primaryAnalysis.tables,
-        }
-      ).slice(0, 14000)}`;
+      if (!executedAnalyses.length) throw streamErr;
+      const summaryPrompt = `${contextText}\n\nResultados reales ya ejecutados por Avicena (${executedAnalyses.length} paso(s)):\n${JSON.stringify(
+        executedAnalyses.map((a, i) => ({
+          paso: i + 1,
+          prueba: a.test,
+          titulo: a.title,
+          resumen: a.summary,
+          tablas: a.tables,
+        }))
+      ).slice(0, 18000)}`;
       fullText = await collectInterpretation([{ role: "user", parts: [{ text: summaryPrompt }] }], false);
     }
 
     let finalText = fullText.trim() || (primaryAnalysis ? primaryAnalysis.summary : "(sin respuesta)");
-    if (primaryAnalysis) {
-      let check = verifyNarrativeAgainstResult(finalText, primaryAnalysis);
+    if (executedAnalyses.length > 0) {
+      let check = verifyNarrativeAgainstResult(finalText, executedAnalyses);
       if (!check.ok && check.unverifiedNumbers.length > 0 && fullText.trim()) {
         cb.onStatus("Verificando rigor numérico de la interpretación…");
         try {
@@ -604,7 +822,7 @@ export async function runGeminiCopilot(
           ];
           const corrected = await collectInterpretation(retryPrompt, true);
           if (corrected) {
-            check = verifyNarrativeAgainstResult(corrected, primaryAnalysis);
+            check = verifyNarrativeAgainstResult(corrected, executedAnalyses);
           }
         } catch {
           // Keep safe verified fallback from initial check
@@ -620,6 +838,7 @@ export async function runGeminiCopilot(
     return {
       content: finalText,
       analysis: primaryAnalysis,
+      analyses: executedAnalyses,
     };
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : String(err);
@@ -642,6 +861,7 @@ export async function runGeminiCopilot(
     return {
       content: friendly,
       analysis: primaryAnalysis,
+      analyses: executedAnalyses,
     };
   }
 }

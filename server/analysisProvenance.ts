@@ -77,10 +77,12 @@ export function buildTsLegacyProvenance(params: {
 export function buildReproduciblePythonScript(
   spec: AnalysisSpec,
   specHash: string,
-  datasetSha256: string
+  datasetSha256: string,
+  prepSnippet = ""
 ): string {
   const specJson = JSON.stringify(spec, null, 2);
   const { seed, alpha, confLevel } = spec.options;
+  const prepBlock = prepSnippet ? `\n${prepSnippet.trim()}\n` : "";
   return `"""
 Avicena — Script reproducible auditado
 Prueba: ${spec.test}
@@ -103,7 +105,7 @@ params = SPEC["params"]
 
 # Cargar el mismo conjunto de datos desidentificado (verificando SHA-256 = ${datasetSha256.slice(0, 16)}...)
 # df = pd.read_csv("dataset_estudio.csv")
-print("Especificación validada para prueba:", SPEC["test"], params)
+${prepBlock}print("Especificación validada para prueba:", SPEC["test"], params)
 `;
 }
 

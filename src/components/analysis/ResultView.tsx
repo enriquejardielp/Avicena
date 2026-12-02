@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { AlertTriangle, BookOpen, Check, Copy, Download, FileCode2, MessageSquare, ShieldCheck } from "lucide-react";
+import { AlertTriangle, BookOpen, Check, Copy, Download, FileCode2, FileText, MessageSquare, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { copyAnalysisToClipboard, copyMarkdownToClipboard, copySingleTableToClipboard } from "../../lib/clipboardExport.ts";
+import { buildManuscriptMarkdownPack, downloadTextFile } from "../../lib/manuscriptExport.ts";
 import type { AnalysisResult, Cell } from "../../lib/types.ts";
 import { StatChart } from "../charts/StatChart.tsx";
 
@@ -184,6 +185,23 @@ export function ResultView({ result, compact = false, showHistoricNotice = false
                     {copiedCitations ? "Citas copiadas" : "Citar en manuscrito"}
                   </button>
                 )}
+                <button
+                  type="button"
+                  data-testid="download-manuscript-pack-btn"
+                  onClick={() => {
+                    const md = buildManuscriptMarkdownPack(result);
+                    downloadTextFile(
+                      md,
+                      `manuscrito_${result.test}_${(result.provenance?.dataset_sha256 ?? "avicena").slice(0, 8)}.md`
+                    );
+                    toast.success("Paquete de publicación (.md) descargado.");
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full border border-black/[0.1] bg-white/80 px-2.5 py-1 text-[11px] font-medium text-[#1D1D1F] transition hover:bg-white dark:border-white/[0.15] dark:bg-[#1C1C1E] dark:text-[#F5F5F7]"
+                  title="Descargar tablas APA, citas metodológicas y script Python en un documento listo para manuscrito"
+                >
+                  <FileText className="h-3 w-3" />
+                  Paquete manuscrito (.md)
+                </button>
               </div>
             </div>
 
