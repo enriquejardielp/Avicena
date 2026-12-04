@@ -47,7 +47,11 @@ export type TestName =
   | "sample_size"
   | "multiple_testing"
   | "ts_trend_seasonal"
-  | "ts_arima";
+  | "ts_arima"
+  | "bland_altman"
+  | "ancova"
+  | "pca"
+  | "ordinal_logreg";
 
 export type Cell = string | number | boolean | null;
 

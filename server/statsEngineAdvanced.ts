@@ -157,6 +157,19 @@ export function fPvalAdv(f: number, df1: number, df2: number): number {
   return Math.min(1, Math.max(0, 1 - betainc(df1 / 2, df2 / 2, x)));
 }
 
+export function fCritAdv(df1: number, df2: number, upperProb = 0.025): number {
+  if (df1 <= 0 || df2 <= 0) return 1;
+  let lo = 0.01;
+  let hi = 50.0;
+  while (fPvalAdv(hi, df1, df2) > upperProb && hi < 1e6) hi *= 2;
+  for (let i = 0; i < 60; i++) {
+    const mid = (lo + hi) / 2;
+    if (fPvalAdv(mid, df1, df2) > upperProb) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
 export function chi2PvalAdv(chi2: number, df: number): number {
   if (!Number.isFinite(chi2) || chi2 < 0 || df <= 0) return NaN;
   if (chi2 === 0) return 1;
@@ -623,7 +636,13 @@ export function runIcc(
   varMap: Map<string, Variable>
 ): Omit<AnalysisResult, "test"> {
   const vars = (params.vars as string[]) || [];
-  const iccType = (params.icc_type as string) === "consistency" ? "consistency" : "agreement";
+  const rawType = String(params.icc_type || "ICC2_1");
+  const iccMode: "ICC2_1" | "ICC3_1" | "ICC2_k" =
+    rawType === "consistency" || rawType === "ICC3_1"
+      ? "ICC3_1"
+      : rawType === "ICC2_k"
+        ? "ICC2_k"
+        : "ICC2_1";
   if (vars.length < 2) throw new StatsAdvError("El ICC requiere al menos 2 evaluadores o mediciones.");
   needCols(rows, vars);
 
@@ -648,47 +667,97 @@ export function runIcc(
   const ssTotal = complete.reduce((acc, r) => acc + r.reduce((s, x) => s + (x - gm) ** 2, 0), 0);
   const ssR = k * rowMeans.reduce((s, m) => s + (m - gm) ** 2, 0);
   const ssC = n * colMeans.reduce((s, m) => s + (m - gm) ** 2, 0);
-  const ssE = Math.max(0, ssTotal - ssR - ssC);
+  const ssE = Math.max(1e-12, ssTotal - ssR - ssC);
 
-  const msR = ssR / (n - 1);
-  const msC = ssC / (k - 1);
-  const msE = ssE / ((n - 1) * (k - 1));
+  const df1 = n - 1;
+  const df2 = (n - 1) * (k - 1);
+  const msR = ssR / df1;
+  const msC = ssC / Math.max(1, k - 1);
+  const msE = ssE / Math.max(1, df2);
 
   // ICC(2,1), ICC(3,1), ICC(2,k), ICC(3,k)
   const icc21 = (msR - msE) / Math.max(1e-12, msR + (k - 1) * msE + (k * (msC - msE)) / n);
   const icc31 = (msR - msE) / Math.max(1e-12, msR + (k - 1) * msE);
   const icc2k = (msR - msE) / Math.max(1e-12, msR + (msC - msE) / n);
-  const icc3k = (msR - msE) / Math.max(1e-12, msR);
+  const icc3k = msR > 0 ? (msR - msE) / msR : 0;
 
-  const primary = iccType === "agreement" ? icc21 : icc31;
   const fVal = msE > 0 ? msR / msE : 0;
-  const pVal = fPvalAdv(fVal, n - 1, (n - 1) * (k - 1));
-  // Approximate 95% CI using F bounds for ICC(3,1)
-  const fL = fVal / 2.2;
-  const fU = fVal * 2.2;
-  const ciLo = Math.max(-1, Math.min(1, (fL - 1) / (fL + k - 1)));
-  const ciHi = Math.max(-1, Math.min(1, (fU - 1) / (fU + k - 1)));
+  const pVal = fPvalAdv(fVal, df1, df2);
+
+  // Exact F-based CI for ICC(3,1) & ICC(3,k)
+  const fL3 = fVal / fCritAdv(df1, df2, 0.025);
+  const fU3 = fVal * fCritAdv(df2, df1, 0.025);
+  const lo31 = Math.max(-1, Math.min(1, (fL3 - 1) / (fL3 + k - 1)));
+  const hi31 = Math.max(-1, Math.min(1, (fU3 - 1) / (fU3 + k - 1)));
+  const lo3k = Math.max(-1, Math.min(1, 1 - 1 / Math.max(1e-9, fL3)));
+  const hi3k = Math.max(-1, Math.min(1, 1 - 1 / Math.max(1e-9, fU3)));
+
+  // McGraw & Wong (1996) approximate CI for ICC(2,1) and ICC(2,k)
+  const fj = msC / msE;
+  const vn21 = (k - 1) * (n - 1) * Math.pow(k * icc21 * fj + n * (1 + (k - 1) * icc21) - k * icc21, 2);
+  const vd21 = (n - 1) * Math.pow(k * icc21 * fj, 2) + Math.pow(n * (1 + (k - 1) * icc21) - k * icc21, 2);
+  const vDf21 = Math.max(1, vn21 / Math.max(1e-9, vd21));
+  const fL21 = fCritAdv(n - 1, vDf21, 0.025);
+  const fU21 = fCritAdv(vDf21, n - 1, 0.025);
+  const lo21 = Math.max(-1, Math.min(1, (n * (msR - fL21 * msE)) / (fL21 * (k * msC + (k * n - k - n) * msE) + n * msR)));
+  const hi21 = Math.max(-1, Math.min(1, (n * (fU21 * msR - msE)) / (k * msC + (k * n - k - n) * msE + n * fU21 * msR)));
+
+  const vn2k = (k - 1) * (n - 1) * Math.pow(k * icc2k * fj + n * (1 + (k - 1) * icc2k) - k * icc2k, 2);
+  const vd2k = (n - 1) * Math.pow(k * icc2k * fj, 2) + Math.pow(n * (1 + (k - 1) * icc2k) - k * icc2k, 2);
+  const vDf2k = Math.max(1, vn2k / Math.max(1e-9, vd2k));
+  const fL2k = fCritAdv(n - 1, vDf2k, 0.025);
+  const fU2k = fCritAdv(vDf2k, n - 1, 0.025);
+  const lo2k = Math.max(-1, Math.min(1, (n * (msR - fL2k * msE)) / (fL2k * (msC - msE) + n * msR)));
+  const hi2k = Math.max(-1, Math.min(1, (n * (fU2k * msR - msE)) / ((msC - msE) + n * fU2k * msR)));
+
+  const primary = iccMode === "ICC3_1" ? icc31 : iccMode === "ICC2_k" ? icc2k : icc21;
+  const [pLo, pHi] = iccMode === "ICC3_1" ? [lo31, hi31] : iccMode === "ICC2_k" ? [lo2k, hi2k] : [lo21, hi21];
+  const primaryLabel =
+    iccMode === "ICC3_1"
+      ? "ICC(3,1) consistencia"
+      : iccMode === "ICC2_k"
+        ? "ICC(2,k) acuerdo promedio"
+        : "ICC(2,1) acuerdo absoluto";
 
   const kooLi =
     primary < 0.5 ? "Pobre (<0.50)" : primary < 0.75 ? "Moderada (0.50–0.75)" : primary < 0.9 ? "Buena (0.75–0.90)" : "Excelente (≥0.90)";
+
+  const charts: ResultChart[] = [];
+  if (k === 2) {
+    charts.push({
+      type: "scatter",
+      title: `Acuerdo entre ${vars[0]} y ${vars[1]}`,
+      x: "x",
+      series: ["y"],
+      data: complete.slice(0, 800).map((r) => ({ x: rn(r[0], 4), y: rn(r[1], 4) })),
+      meta: {
+        slope: 1,
+        intercept: 0,
+        xlabel: vars[0],
+        ylabel: vars[1],
+        xmin: rn(Math.min(...complete.map((r) => r[0])), 4),
+        xmax: rn(Math.max(...complete.map((r) => r[0])), 4),
+      },
+    });
+  }
 
   return {
     title: `Coeficiente de Correlación Intraclase (ICC): ${vars.join(" vs ")}`,
     tables: [
       {
-        title: "Estimaciones de fiabilidad (Shrout & Fleiss)",
-        columns: ["Modelo ICC", "Descripción", "ICC", "F", "p"],
+        title: "Estimaciones de fiabilidad (Shrout & Fleiss / McGraw & Wong)",
+        columns: ["Modelo ICC", "Descripción", "ICC", "IC 95%", "F", "p", "Koo & Li (2016)"],
         rows: [
-          ["ICC(2,1)", "Acuerdo absoluto (medición única)", rn(icc21, 3), rn(fVal, 2), fp(pVal)],
-          ["ICC(3,1)", "Consistencia (medición única)", rn(icc31, 3), rn(fVal, 2), fp(pVal)],
-          ["ICC(2,k)", "Acuerdo absoluto (media de k)", rn(icc2k, 3), rn(fVal, 2), fp(pVal)],
-          ["ICC(3,k)", "Consistencia (media de k)", rn(icc3k, 3), rn(fVal, 2), fp(pVal)],
+          ["ICC(2,1)", "Acuerdo absoluto (medición única)", rn(icc21, 3), `${rn(lo21, 3)} – ${rn(hi21, 3)}`, rn(fVal, 2), fp(pVal), iccMode === "ICC2_1" ? kooLi : "—"],
+          ["ICC(3,1)", "Consistencia (medición única)", rn(icc31, 3), `${rn(lo31, 3)} – ${rn(hi31, 3)}`, rn(fVal, 2), fp(pVal), iccMode === "ICC3_1" ? kooLi : "—"],
+          ["ICC(2,k)", "Acuerdo absoluto (media de k)", rn(icc2k, 3), `${rn(lo2k, 3)} – ${rn(hi2k, 3)}`, rn(fVal, 2), fp(pVal), iccMode === "ICC2_k" ? kooLi : "—"],
+          ["ICC(3,k)", "Consistencia (media de k)", rn(icc3k, 3), `${rn(lo3k, 3)} – ${rn(hi3k, 3)}`, rn(fVal, 2), fp(pVal), "—"],
         ],
-        note: `N = ${n} sujetos, k = ${k} evaluadores. Interpretación Koo & Li (2016) para modelo principal: ${kooLi}. IC 95% ref.: ${rn(ciLo, 3)}–${rn(ciHi, 3)}.`,
+        note: `N = ${n} sujetos, k = ${k} evaluadores. Modelo principal seleccionado: ${primaryLabel} = ${rn(primary, 3)} (IC 95%: ${rn(pLo, 3)}–${rn(pHi, 3)}).`,
       },
     ],
-    charts: [],
-    summary: `${iccType === "agreement" ? "ICC(2,1)" : "ICC(3,1)"} = ${rn(primary, 3)}, p = ${fp(pVal)} → fiabilidad ${kooLi}.`,
+    charts,
+    summary: `${primaryLabel} = ${rn(primary, 3)} (IC95%: ${rn(pLo, 3)}–${rn(pHi, 3)}), p = ${fp(pVal)} → fiabilidad ${kooLi}.`,
   };
 }
 
@@ -1439,3 +1508,974 @@ export function runTsArima(rows: Record<string, Cell>[], params: Record<string, 
     summary: `ARIMA${orderStr}: AIC = ${rn(best.aic, 1)}, BIC = ${rn(best.bic, 1)}, RMSE = ${rn(rmse, 3)}; ADF p = ${fp(adfP)}.`,
   };
 }
+
+// =============================================================================
+// 9. Bland-Altman, ANCOVA, PCA & Ordinal Logistic Regression
+// =============================================================================
+
+export function runBlandAltman(
+  rows: Record<string, Cell>[],
+  params: Record<string, unknown>,
+  varMap: Map<string, Variable>
+): Omit<AnalysisResult, "test"> {
+  const v1 = String(params.var1 || "");
+  const v2 = String(params.var2 || "");
+  if (!v1 || !v2) throw new StatsAdvError("Selecciona dos mediciones numéricas para el análisis de Bland-Altman.");
+  if (v1 === v2) throw new StatsAdvError("Selecciona dos variables distintas para evaluar su concordancia Bland-Altman.");
+  needCols(rows, [v1, v2]);
+
+  const m1 = varMap.get(v1);
+  const m2 = varMap.get(v2);
+  const lv1 = m1?.type === "ordinal" ? sortLevelsSmart(rows.map((r) => toLbl(r[v1])).filter((x): x is string => x !== null), m1.levels) : [];
+  const lv2 = m2?.type === "ordinal" ? sortLevelsSmart(rows.map((r) => toLbl(r[v2])).filter((x): x is string => x !== null), m2.levels) : [];
+
+  const avgs: number[] = [];
+  const diffs: number[] = [];
+  for (const r of rows) {
+    const a = toNumericOrOrdinal(r[v1], lv1, m1?.type === "ordinal");
+    const b = toNumericOrOrdinal(r[v2], lv2, m2?.type === "ordinal");
+    if (a !== null && b !== null) {
+      avgs.push((a + b) / 2);
+      diffs.push(a - b);
+    }
+  }
+  const n = diffs.length;
+  if (n < 3) throw new StatsAdvError("Se necesitan al menos 3 pares completos para calcular límites de acuerdo Bland-Altman.");
+
+  const bias = mean(diffs);
+  const sdDiff = sd(diffs, bias);
+  const seBias = sdDiff / Math.sqrt(n);
+  const tc = tCritAdv(n - 1);
+  const biasLo = bias - tc * seBias;
+  const biasHi = bias + tc * seBias;
+
+  const loaLow = bias - 1.96 * sdDiff;
+  const loaHigh = bias + 1.96 * sdDiff;
+  const seLoa = sdDiff * Math.sqrt(1 / n + (1.96 * 1.96) / Math.max(1, 2 * (n - 1)));
+  const loaLowLo = loaLow - tc * seLoa;
+  const loaLowHi = loaLow + tc * seLoa;
+  const loaHighLo = loaHigh - tc * seLoa;
+  const loaHighHi = loaHigh + tc * seLoa;
+
+  const insideCount = diffs.filter((d) => d >= loaLow && d <= loaHigh).length;
+  const pctInside = (insideCount / n) * 100;
+
+  const tBias = seBias > 0 ? bias / seBias : 0;
+  const pBias = tPvalAdv(tBias, n - 1);
+
+  // Proportional bias OLS: diff ~ mean
+  const mAvg = mean(avgs);
+  const sxx = avgs.reduce((s, x) => s + (x - mAvg) ** 2, 0);
+  const sxy = avgs.reduce((s, x, i) => s + (x - mAvg) * (diffs[i] - bias), 0);
+  const syy = diffs.reduce((s, d) => s + (d - bias) ** 2, 0);
+  const propSlope = sxx > 0 ? sxy / sxx : 0;
+  const propInt = bias - propSlope * mAvg;
+  const propR = sxx > 0 && syy > 0 ? sxy / Math.sqrt(sxx * syy) : 0;
+  const propSse = Math.max(0, diffs.reduce((s, d, i) => s + (d - (propInt + propSlope * avgs[i])) ** 2, 0));
+  const propSe = n > 2 && sxx > 0 ? Math.sqrt(propSse / (n - 2) / sxx) : 0;
+  const propT = propSe > 0 ? propSlope / propSe : 0;
+  const propP = n > 2 ? tPvalAdv(propT, n - 2) : 1;
+
+  const xmin = Math.min(...avgs);
+  const xmax = Math.max(...avgs);
+
+  return {
+    title: `Acuerdo de Bland-Altman: ${v1} vs ${v2}`,
+    tables: [
+      {
+        title: `Sesgo sistemático y Límites de Acuerdo al 95% (${v1} − ${v2})`,
+        columns: ["Métrica", "Estimación", "EE", "IC 95%"],
+        rows: [
+          ["Pares completos (N)", n, "—", "—"],
+          [`Sesgo medio (${v1} − ${v2})`, rn(bias, 3), rn(seBias, 3), `${rn(biasLo, 3)} – ${rn(biasHi, 3)}`],
+          ["DE de las diferencias", rn(sdDiff, 3), "—", "—"],
+          ["Límite inferior de acuerdo (−1.96 DE)", rn(loaLow, 3), rn(seLoa, 3), `${rn(loaLowLo, 3)} – ${rn(loaLowHi, 3)}`],
+          ["Límite superior de acuerdo (+1.96 DE)", rn(loaHigh, 3), rn(seLoa, 3), `${rn(loaHighLo, 3)} – ${rn(loaHighHi, 3)}`],
+          ["Observaciones dentro de LoA 95%", `${insideCount}/${n} (${rn(pctInside, 1)}%)`, "—", "—"],
+        ],
+        note: "Límites de acuerdo de Bland & Altman (1986) con IC 95% exacto para sesgo y límites.",
+      },
+      {
+        title: "Diagnóstico de sesgo sistemático y proporcional",
+        columns: ["Contraste", "Estadístico", "Valor p", "Interpretación"],
+        rows: [
+          [
+            "Sesgo sistemático ≠ 0 (t pareada)",
+            `t(${n - 1}) = ${rn(tBias, 3)}`,
+            fp(pBias),
+            pBias < 0.05 ? "Existe diferencia sistemática entre métodos" : "Sin sesgo sistemático significativo",
+          ],
+          [
+            "Sesgo proporcional (Diferencia ~ Media)",
+            `β = ${rn(propSlope, 4)} (r = ${rn(propR, 3)})`,
+            fp(propP),
+            propP < 0.05 ? "⚠ El sesgo varía con la magnitud de la medición" : "Acuerdo homogéneo en todo el rango",
+          ],
+        ],
+        note: "",
+      },
+    ],
+    charts: [
+      {
+        type: "scatter",
+        title: `Gráfico de Bland-Altman (${v1} vs ${v2})`,
+        x: "x",
+        series: ["y"],
+        data: avgs.slice(0, 800).map((x, i) => ({ x: rn(x, 3), y: rn(diffs[i], 3) })),
+        meta: {
+          xlabel: `Media (${v1}, ${v2})`,
+          ylabel: `Diferencia (${v1} − ${v2})`,
+          xmin: rn(xmin, 3),
+          xmax: rn(xmax, 3),
+          slope: 0,
+          intercept: rn(bias, 4),
+          loaLow: rn(loaLow, 4),
+          loaHigh: rn(loaHigh, 4),
+          refZero: true,
+        },
+      },
+    ],
+    summary: `Bland-Altman (N=${n}): sesgo = ${rn(bias, 3)} (IC95%: ${rn(biasLo, 3)}–${rn(biasHi, 3)}, p=${fp(pBias)}), LoA 95% [${rn(loaLow, 3)}, ${rn(loaHigh, 3)}], ${rn(pctInside, 1)}% dentro de LoA.`,
+  };
+}
+
+function solveOls(X: number[][], y: number[]): { beta: number[]; rss: number; invXtX: number[][] } | null {
+  const n = X.length;
+  const p = X[0]?.length ?? 0;
+  if (!n || !p || n <= p) return null;
+  const XtX: number[][] = Array.from({ length: p }, () => new Array(p).fill(0));
+  const Xty = new Array<number>(p).fill(0);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < p; j++) {
+      Xty[j] += X[i][j] * y[i];
+      for (let k = 0; k < p; k++) XtX[j][k] += X[i][j] * X[i][k];
+    }
+  }
+  const inv = invertMatrix(XtX);
+  if (!inv) return null;
+  const beta = matMulVec(inv, Xty);
+  let rss = 0;
+  for (let i = 0; i < n; i++) {
+    const yhat = X[i].reduce((s, xv, j) => s + xv * beta[j], 0);
+    rss += (y[i] - yhat) ** 2;
+  }
+  return { beta, rss, invXtX: inv };
+}
+
+export function runAncova(
+  rows: Record<string, Cell>[],
+  params: Record<string, unknown>,
+  varMap: Map<string, Variable>
+): Omit<AnalysisResult, "test"> {
+  const outcome = String(params.outcome || "");
+  const group = String(params.group || "");
+  const covariates = ((params.covariates as string[]) || []).filter((c) => c && c !== outcome && c !== group);
+  if (!outcome || !group) throw new StatsAdvError("Selecciona desenlace y variable de grupo para el ANCOVA.");
+  if (!covariates.length) throw new StatsAdvError("ANCOVA requiere al menos 1 covariable de ajuste.");
+  needCols(rows, [outcome, group, ...covariates]);
+
+  const outMeta = varMap.get(outcome);
+  const outOrd = outMeta?.type === "ordinal";
+  const outLevels = outOrd ? sortLevelsSmart(rows.map((r) => toLbl(r[outcome])).filter((x): x is string => x !== null), outMeta?.levels) : [];
+
+  const grpMeta = varMap.get(group);
+  const rawGrpLevels = getLevels(rows.map((r) => toLbl(r[group])));
+  const grpLevels = sortLevelsSmart(rawGrpLevels, grpMeta?.levels);
+  if (grpLevels.length < 2) throw new StatsAdvError(`La variable de grupo '${group}' necesita al menos 2 categorías.`);
+
+  const covSpecs = covariates.map((cv) => {
+    const meta = varMap.get(cv);
+    const t = meta?.type ?? "numeric";
+    if (t === "categorical" || t === "binary") {
+      const lvs = sortLevelsSmart(getLevels(rows.map((r) => toLbl(r[cv]))), meta?.levels);
+      return { name: cv, kind: "categorical" as const, levels: lvs };
+    }
+    const lvs = t === "ordinal" ? sortLevelsSmart(rows.map((r) => toLbl(r[cv])).filter((x): x is string => x !== null), meta?.levels) : [];
+    return { name: cv, kind: "numeric" as const, isOrd: t === "ordinal", levels: lvs };
+  });
+
+  for (const cs of covSpecs) {
+    if (cs.kind === "categorical" && cs.levels.length < 2) {
+      throw new StatsAdvError(`La covariable '${cs.name}' necesita al menos 2 niveles.`);
+    }
+  }
+
+  type Rec = { y: number; gIdx: number; covRaw: number[] };
+  const recs: Rec[] = [];
+  const covTermNames: string[] = [];
+  const covTermBlockIdx: number[] = [];
+
+  covSpecs.forEach((cs, cIdx) => {
+    if (cs.kind === "categorical") {
+      for (let l = 1; l < cs.levels.length; l++) {
+        covTermNames.push(`${cs.name}: ${cs.levels[l]}`);
+        covTermBlockIdx.push(cIdx);
+      }
+    } else {
+      covTermNames.push(cs.name);
+      covTermBlockIdx.push(cIdx);
+    }
+  });
+
+  for (const r of rows) {
+    const yv = toNumericOrOrdinal(r[outcome], outLevels, outOrd);
+    const gv = toLbl(r[group]);
+    if (yv === null || gv === null) continue;
+    const gIdx = grpLevels.indexOf(gv);
+    if (gIdx < 0) continue;
+    const covRow: number[] = [];
+    let ok = true;
+    for (const cs of covSpecs) {
+      if (cs.kind === "categorical") {
+        const lbl = toLbl(r[cs.name]);
+        if (lbl === null) {
+          ok = false;
+          break;
+        }
+        for (let l = 1; l < cs.levels.length; l++) covRow.push(lbl === cs.levels[l] ? 1 : 0);
+      } else {
+        const num = toNumericOrOrdinal(r[cs.name], cs.levels, cs.isOrd);
+        if (num === null) {
+          ok = false;
+          break;
+        }
+        covRow.push(num);
+      }
+    }
+    if (ok) recs.push({ y: yv, gIdx, covRaw: covRow });
+  }
+
+  const n = recs.length;
+  const kGroups = grpLevels.length;
+  const pCols = 1 + (kGroups - 1) + covTermNames.length;
+  if (n < pCols + 3) throw new StatsAdvError("Insuficientes casos completos para ajustar el modelo ANCOVA.");
+
+  const groupBuckets: number[][] = Array.from({ length: kGroups }, () => []);
+  recs.forEach((rc) => groupBuckets[rc.gIdx].push(rc.y));
+  if (groupBuckets.some((b) => b.length < 2)) {
+    throw new StatsAdvError("Cada categoría de grupo en ANCOVA debe tener al menos 2 observaciones completas.");
+  }
+
+  // Mean-center covariates so intercept & group effects directly yield marginal means at grand covariate means
+  const covMeans = covTermNames.map((_, j) => mean(recs.map((rc) => rc.covRaw[j])));
+  const yVec = recs.map((rc) => rc.y);
+
+  const buildX = (includeGroup: boolean, skipCovIdx: number | null = null): number[][] =>
+    recs.map((rc) => {
+      const row = [1];
+      if (includeGroup) {
+        for (let g = 1; g < kGroups; g++) row.push(rc.gIdx === g ? 1 : 0);
+      }
+      covTermNames.forEach((_, j) => {
+        if (skipCovIdx !== null && covTermBlockIdx[j] === skipCovIdx) return;
+        row.push(rc.covRaw[j] - covMeans[j]);
+      });
+      return row;
+    });
+
+  const fullFit = solveOls(buildX(true, null), yVec);
+  if (!fullFit) throw new StatsAdvError("Matriz singular en ANCOVA (posible colinealidad entre grupo y covariables).");
+  const dfResid = n - pCols;
+  const msResid = fullFit.rss / dfResid;
+
+  const noGrpFit = solveOls(buildX(false, null), yVec);
+  const ssGroup = noGrpFit ? Math.max(0, noGrpFit.rss - fullFit.rss) : 0;
+  const dfGroup = kGroups - 1;
+  const fGroup = msResid > 0 ? (ssGroup / dfGroup) / msResid : 0;
+  const pGroup = fPvalAdv(fGroup, dfGroup, dfResid);
+  const eta2Group = ssGroup / Math.max(1e-12, ssGroup + fullFit.rss);
+
+  const anovaRows: Cell[][] = [
+    [`${group} (efecto ajustado)`, dfGroup, rn(ssGroup, 3), rn(ssGroup / dfGroup, 3), rn(fGroup, 3), fp(pGroup), rn(eta2Group, 3)],
+  ];
+  covSpecs.forEach((cs, cIdx) => {
+    const redFit = solveOls(buildX(true, cIdx), yVec);
+    const dfC = covTermBlockIdx.filter((b) => b === cIdx).length;
+    const ssC = redFit ? Math.max(0, redFit.rss - fullFit.rss) : 0;
+    const fC = msResid > 0 && dfC > 0 ? (ssC / dfC) / msResid : 0;
+    const pC = fPvalAdv(fC, dfC, dfResid);
+    const etaC = ssC / Math.max(1e-12, ssC + fullFit.rss);
+    anovaRows.push([`Covariable: ${cs.name}`, dfC, rn(ssC, 3), rn(ssC / Math.max(1, dfC), 3), rn(fC, 3), fp(pC), rn(etaC, 3)]);
+  });
+  anovaRows.push(["Error residual", dfResid, rn(fullFit.rss, 3), rn(msResid, 3), "—", "—", "—"]);
+
+  // Adjusted Marginal Means (EMMeans) & Unadjusted Means
+  const tc = tCritAdv(dfResid);
+  const covMat = fullFit.invXtX.map((r) => r.map((v) => v * msResid));
+  const emmVals: { level: string; rawMean: number; rawSd: number; n: number; adjMean: number; se: number; ciLo: number; ciHi: number }[] = [];
+  for (let g = 0; g < kGroups; g++) {
+    const rawVals = groupBuckets[g];
+    const rMean = mean(rawVals);
+    const rSd = sd(rawVals, rMean);
+    const adjMean = g === 0 ? fullFit.beta[0] : fullFit.beta[0] + fullFit.beta[g];
+    const variance = g === 0 ? covMat[0][0] : covMat[0][0] + covMat[g][g] + 2 * covMat[0][g];
+    const se = Math.sqrt(Math.max(0, variance));
+    emmVals.push({
+      level: grpLevels[g],
+      rawMean: rMean,
+      rawSd: rSd,
+      n: rawVals.length,
+      adjMean,
+      se,
+      ciLo: adjMean - tc * se,
+      ciHi: adjMean + tc * se,
+    });
+  }
+
+  // Pairwise post-hoc Holm on Adjusted Marginal Means
+  const pairRaw: { a: string; b: string; diff: number; se: number; t: number; p: number }[] = [];
+  for (let a = 0; a < kGroups; a++) {
+    for (let b = a + 1; b < kGroups; b++) {
+      const diff = emmVals[a].adjMean - emmVals[b].adjMean;
+      let varDiff = 0;
+      if (a === 0) varDiff = covMat[b][b];
+      else if (b === 0) varDiff = covMat[a][a];
+      else varDiff = covMat[a][a] + covMat[b][b] - 2 * covMat[a][b];
+      const se = Math.sqrt(Math.max(1e-12, varDiff));
+      const t = diff / se;
+      pairRaw.push({ a: grpLevels[a], b: grpLevels[b], diff, se, t, p: tPvalAdv(t, dfResid) });
+    }
+  }
+  const pairHolm = holmAdjust(pairRaw.map((pr) => pr.p));
+
+  // Homogeneity of regression slopes check (Group × numeric covariates)
+  const numericCovIndices = covTermNames.map((_, j) => j).filter((j) => covSpecs[covTermBlockIdx[j]].kind === "numeric");
+  let slopeInteractNote = "No evaluado (sin covariables continuas).";
+  if (numericCovIndices.length > 0 && n > pCols + (kGroups - 1) * numericCovIndices.length + 2) {
+    const Xbase = buildX(true, null);
+    const Xint = Xbase.map((row, i) => {
+      const extra: number[] = [];
+      for (let g = 1; g < kGroups; g++) {
+        const dg = recs[i].gIdx === g ? 1 : 0;
+        for (const j of numericCovIndices) {
+          extra.push(dg * (recs[i].covRaw[j] - covMeans[j]));
+        }
+      }
+      return [...row, ...extra];
+    });
+    const intFit = solveOls(Xint, yVec);
+    if (intFit) {
+      const dfInt = (kGroups - 1) * numericCovIndices.length;
+      const dfIntRes = n - Xint[0].length;
+      const ssInt = Math.max(0, fullFit.rss - intFit.rss);
+      const msIntRes = intFit.rss / Math.max(1, dfIntRes);
+      const fInt = msIntRes > 0 ? (ssInt / dfInt) / msIntRes : 0;
+      const pInt = fPvalAdv(fInt, dfInt, dfIntRes);
+      slopeInteractNote = `Homogeneidad de pendientes (Grupo × Covariables): F(${dfInt}, ${dfIntRes}) = ${rn(fInt, 2)}, p = ${fp(pInt)} → ${pInt < 0.05 ? "⚠ Pendientes heterogéneas (considera incluir interacción)." : "Supuesto compatible (p ≥ 0.05)."}`;
+    }
+  }
+
+  return {
+    title: `ANCOVA (${outcome} ~ ${group} + ${covariates.join(" + ")})`,
+    tables: [
+      {
+        title: "Tabla ANCOVA (Sumas de Cuadrados Tipo III)",
+        columns: ["Fuente", "gl", "SC", "MC", "F", "p", "η² parcial"],
+        rows: anovaRows,
+        note: slopeInteractNote,
+      },
+      {
+        title: "Medias marginales ajustadas vs. medias brutas",
+        columns: ["Grupo", "N", "Media bruta (DE)", "Media ajustada", "EE", "IC 95% media ajustada"],
+        rows: emmVals.map((e) => [
+          e.level,
+          e.n,
+          `${rn(e.rawMean, 2)} (${rn(e.rawSd, 2)})`,
+          rn(e.adjMean, 3),
+          rn(e.se, 3),
+          `${rn(e.ciLo, 3)} – ${rn(e.ciHi, 3)}`,
+        ]),
+        note: "Medias ajustadas evaluadas en el promedio global de las covariables de ajuste.",
+      },
+      {
+        title: "Comparaciones pareadas sobre medias ajustadas (Holm)",
+        columns: ["Contraste", "Diferencia ajustada", "EE", "t", "p bruta", "p ajustada (Holm)"],
+        rows: pairRaw.map((pr, idx) => [`${pr.a} − ${pr.b}`, rn(pr.diff, 3), rn(pr.se, 3), rn(pr.t, 3), fp(pr.p), fp(pairHolm[idx])]),
+        note: "",
+      },
+    ],
+    charts: [
+      {
+        type: "bar",
+        title: `Medias brutas vs. ajustadas por ${group}`,
+        x: "grupo",
+        series: ["Media bruta", "Media ajustada"],
+        data: emmVals.map((e) => ({
+          grupo: e.level,
+          "Media bruta": rn(e.rawMean, 3),
+          "Media ajustada": rn(e.adjMean, 3),
+        })),
+        meta: {},
+      },
+    ],
+    summary: `ANCOVA (N=${n}): efecto ajustado de ${group} F(${dfGroup}, ${dfResid}) = ${rn(fGroup, 2)}, p = ${fp(pGroup)}, η² parcial = ${rn(eta2Group, 3)}. ${slopeInteractNote}`,
+  };
+}
+
+function jacobiEigenSymmetric(A: number[][]): { eigenvalues: number[]; eigenvectors: number[][] } {
+  const n = A.length;
+  const M = A.map((row) => [...row]);
+  const V: number[][] = Array.from({ length: n }, (_, i) => Array.from({ length: n }, (__, j) => (i === j ? 1 : 0)));
+
+  for (let iter = 0; iter < 80 * n * n; iter++) {
+    let p = 0;
+    let q = 1;
+    let maxVal = 0;
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const av = Math.abs(M[i][j]);
+        if (av > maxVal) {
+          maxVal = av;
+          p = i;
+          q = j;
+        }
+      }
+    }
+    if (maxVal < 1e-11) break;
+
+    const app = M[p][p];
+    const aqq = M[q][q];
+    const apq = M[p][q];
+    const phi = 0.5 * Math.atan2(2 * apq, aqq - app);
+    const c = Math.cos(phi);
+    const s = Math.sin(phi);
+
+    for (let i = 0; i < n; i++) {
+      if (i !== p && i !== q) {
+        const mip = M[i][p];
+        const miq = M[i][q];
+        M[i][p] = M[p][i] = c * mip - s * miq;
+        M[i][q] = M[q][i] = s * mip + c * miq;
+      }
+    }
+    M[p][p] = c * c * app - 2 * c * s * apq + s * s * aqq;
+    M[q][q] = s * s * app + 2 * c * s * apq + c * c * aqq;
+    M[p][q] = M[q][p] = 0;
+
+    for (let i = 0; i < n; i++) {
+      const vip = V[i][p];
+      const viq = V[i][q];
+      V[i][p] = c * vip - s * viq;
+      V[i][q] = s * vip + c * viq;
+    }
+  }
+
+  const order = Array.from({ length: n }, (_, i) => i).sort((a, b) => M[b][b] - M[a][a]);
+  const eigenvalues = order.map((idx) => Math.max(0, M[idx][idx]));
+  // eigenvector[rowVar][pcIdx], deterministic sign (largest magnitude loading positive)
+  const eigenvectors: number[][] = Array.from({ length: n }, () => new Array(n).fill(0));
+  order.forEach((origIdx, pcIdx) => {
+    let maxAbs = -1;
+    let sign = 1;
+    for (let i = 0; i < n; i++) {
+      if (Math.abs(V[i][origIdx]) > maxAbs) {
+        maxAbs = Math.abs(V[i][origIdx]);
+        sign = V[i][origIdx] >= 0 ? 1 : -1;
+      }
+    }
+    for (let i = 0; i < n; i++) eigenvectors[i][pcIdx] = V[i][origIdx] * sign;
+  });
+
+  return { eigenvalues, eigenvectors };
+}
+
+export function runPca(
+  rows: Record<string, Cell>[],
+  params: Record<string, unknown>,
+  varMap: Map<string, Variable>
+): Omit<AnalysisResult, "test"> {
+  const vars = (params.vars as string[]) || [];
+  const scaleVars = params.scale !== false;
+  const groupCol = (params.group as string) || "";
+  if (vars.length < 2) throw new StatsAdvError("El Análisis de Componentes Principales (PCA) requiere al menos 2 variables.");
+  needCols(rows, [...vars, ...(groupCol ? [groupCol] : [])]);
+
+  const series = vars.map((v) => {
+    const meta = varMap.get(v);
+    const isOrd = meta?.type === "ordinal";
+    const lv = isOrd ? sortLevelsSmart(rows.map((r) => toLbl(r[v])).filter((x): x is string => x !== null), meta?.levels) : [];
+    return rows.map((r) => toNumericOrOrdinal(r[v], lv, isOrd));
+  });
+
+  const complete: number[][] = [];
+  const rowLabels: string[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const vals = series.map((s) => s[i]);
+    if (vals.every((x) => x !== null)) {
+      complete.push(vals as number[]);
+      rowLabels.push(groupCol ? toLbl(rows[i][groupCol]) || `Obs ${i + 1}` : `Obs ${i + 1}`);
+    }
+  }
+  const n = complete.length;
+  if (n < 3) throw new StatsAdvError("Se requieren al menos 3 observaciones completas para ejecutar PCA.");
+
+  // Keep non-constant columns
+  const keptIdx: number[] = [];
+  const means: number[] = [];
+  const sds: number[] = [];
+  for (let j = 0; j < vars.length; j++) {
+    const col = complete.map((r) => r[j]);
+    const m = mean(col);
+    const s = sd(col, m);
+    if (Number.isFinite(s) && s > 1e-10) {
+      keptIdx.push(j);
+      means.push(m);
+      sds.push(s);
+    }
+  }
+  const p = keptIdx.length;
+  const activeVars = keptIdx.map((j) => vars[j]);
+  if (p < 2) throw new StatsAdvError("Se necesitan al menos 2 variables con varianza distinta de cero para PCA.");
+
+  const Z = complete.map((r) =>
+    keptIdx.map((origJ, j) => (scaleVars ? (r[origJ] - means[j]) / sds[j] : r[origJ] - means[j]))
+  );
+  const Zcorr = complete.map((r) => keptIdx.map((origJ, j) => (r[origJ] - means[j]) / sds[j]));
+
+  const buildCov = (M: number[][]) => {
+    const C: number[][] = Array.from({ length: p }, () => new Array(p).fill(0));
+    for (let a = 0; a < p; a++) {
+      for (let b = a; b < p; b++) {
+        let sum = 0;
+        for (let i = 0; i < n; i++) sum += M[i][a] * M[i][b];
+        C[a][b] = C[b][a] = sum / Math.max(1, n - 1);
+      }
+    }
+    return C;
+  };
+
+  const R = buildCov(Zcorr);
+  const targetMat = scaleVars ? R : buildCov(Z);
+  const { eigenvalues, eigenvectors } = jacobiEigenSymmetric(targetMat);
+  const totalVar = Math.max(1e-12, eigenvalues.reduce((a, b) => a + b, 0));
+
+  // Bartlett's test of sphericity & KMO on correlation matrix R
+  const eigCorr = scaleVars ? eigenvalues : jacobiEigenSymmetric(R).eigenvalues;
+  const logDetR = eigCorr.reduce((s, lam) => s + Math.log(Math.max(1e-10, lam)), 0);
+  const bartlettChi2 = Math.max(0, -(n - 1 - (2 * p + 5) / 6) * logDetR);
+  const bartlettDf = (p * (p - 1)) / 2;
+  const bartlettP = chi2PvalAdv(bartlettChi2, bartlettDf);
+
+  let kmoVal: number | null = null;
+  const Rreg = R.map((row, i) => row.map((v, j) => (i === j ? v + 1e-6 : v)));
+  const P = invertMatrix(Rreg);
+  if (P) {
+    let sumR2 = 0;
+    let sumQ2 = 0;
+    for (let i = 0; i < p; i++) {
+      for (let j = i + 1; j < p; j++) {
+        sumR2 += R[i][j] ** 2;
+        const qij = -P[i][j] / Math.sqrt(Math.max(1e-12, P[i][i] * P[j][j]));
+        sumQ2 += qij ** 2;
+      }
+    }
+    if (sumR2 + sumQ2 > 0) kmoVal = sumR2 / (sumR2 + sumQ2);
+  }
+
+  const kaiserCount = Math.max(1, eigenvalues.filter((l) => l > (scaleVars ? 1 : totalVar / p)).length);
+  const nShow = Math.min(p, 4);
+  const screeRows: Cell[][] = [];
+  const screeChart: Record<string, Cell>[] = [];
+  let cumPct = 0;
+  eigenvalues.forEach((lam, idx) => {
+    const pct = (lam / totalVar) * 100;
+    cumPct += pct;
+    screeRows.push([`CP${idx + 1}`, rn(lam, 3), `${rn(pct, 2)}%`, `${rn(cumPct, 2)}%`]);
+    screeChart.push({ componente: `CP${idx + 1}`, "Varianza (%)": rn(pct, 2) });
+  });
+
+  const loadingRows: Cell[][] = activeVars.map((vn, i) => {
+    const loadings: number[] = [];
+    for (let pc = 0; pc < nShow; pc++) {
+      // Standardized loading (correlation between variable i and PC_pc)
+      const sdTarget = scaleVars ? 1 : sds[i];
+      const corrLoad = (eigenvectors[i][pc] * Math.sqrt(Math.max(0, eigenvalues[pc]))) / Math.max(1e-9, sdTarget);
+      loadings.push(Math.max(-1, Math.min(1, corrLoad)));
+    }
+    const h2K = Math.min(kaiserCount, loadings.length);
+    const h2 = loadings.slice(0, Math.max(2, h2K)).reduce((s, l) => s + l * l, 0);
+    return [vn, ...loadings.map((l) => rn(l, 3)), rn(Math.min(1, h2), 3)];
+  });
+
+  // Projection scores on PC1 and PC2
+  const scores = Z.map((row) => [
+    row.reduce((s, x, i) => s + x * eigenvectors[i][0], 0),
+    row.reduce((s, x, i) => s + x * eigenvectors[i][1], 0),
+  ]);
+  const pct1 = (eigenvalues[0] / totalVar) * 100;
+  const pct2 = (eigenvalues[1] / totalVar) * 100;
+
+  const kmoLabel =
+    kmoVal === null
+      ? "—"
+      : kmoVal >= 0.8
+        ? `${rn(kmoVal, 3)} (Meritoria)`
+        : kmoVal >= 0.6
+          ? `${rn(kmoVal, 3)} (Aceptable)`
+          : `${rn(kmoVal, 3)} (Baja < 0.60)`;
+
+  return {
+    title: `Análisis de Componentes Principales (PCA · ${scaleVars ? "Correlación Z" : "Covarianza"})`,
+    tables: [
+      {
+        title: "Adecuación muestral y esfericidad",
+        columns: ["N", "Variables", "Índice KMO", "Esfericidad de Bartlett (χ²)", "gl", "p (Bartlett)", "Componentes Kaiser (λ>1)"],
+        rows: [[n, p, kmoLabel, rn(bartlettChi2, 2), bartlettDf, fp(bartlettP), kaiserCount]],
+        note: "Bartlett p < 0.05 y KMO ≥ 0.60 respaldan reducción dimensional mediante PCA.",
+      },
+      {
+        title: "Varianza explicada (Autovalores / Scree)",
+        columns: ["Componente", "Autovalor (λ)", "% Varianza", "% Acumulado"],
+        rows: screeRows,
+        note: "",
+      },
+      {
+        title: `Matriz de cargas factoriales (correlación variable–componente) y comunalidad h²`,
+        columns: ["Variable", ...Array.from({ length: nShow }, (_, idx) => `CP${idx + 1}`), "Comunalidad (h²)"],
+        rows: loadingRows,
+        note: "Cargas |r| ≥ 0.40 suelen considerarse relevantes para interpretar cada componente.",
+      },
+    ],
+    charts: [
+      {
+        type: "bar",
+        title: "Gráfico de sedimentación (Scree Plot)",
+        x: "componente",
+        series: ["Varianza (%)"],
+        data: screeChart,
+        meta: {},
+      },
+      {
+        type: "scatter",
+        title: `Proyección de observaciones en CP1 (${rn(pct1, 1)}%) vs CP2 (${rn(pct2, 1)}%)`,
+        x: "x",
+        series: ["y"],
+        data: scores.slice(0, 800).map((sc, idx) => ({ x: rn(sc[0], 3), y: rn(sc[1], 3), label: rowLabels[idx] })),
+        meta: {
+          xlabel: `CP1 (${rn(pct1, 1)}%)`,
+          ylabel: `CP2 (${rn(pct2, 1)}%)`,
+          refZero: true,
+        },
+      },
+    ],
+    summary: `PCA (${n} obs, ${p} vars): CP1+CP2 explican ${rn(pct1 + pct2, 1)}% de la varianza; KMO = ${kmoVal !== null ? rn(kmoVal, 3) : "—"}, Bartlett p = ${fp(bartlettP)}.`,
+  };
+}
+
+export function runOrdinalLogReg(
+  rows: Record<string, Cell>[],
+  params: Record<string, unknown>,
+  varMap: Map<string, Variable>
+): Omit<AnalysisResult, "test"> {
+  const outcome = String(params.outcome || "");
+  const predictors = (params.predictors as string[]) || [];
+  if (!outcome || !predictors.length) throw new StatsAdvError("Selecciona variable ordinal desenlace y al menos 1 predictor.");
+  needCols(rows, [outcome, ...predictors]);
+
+  const outMeta = varMap.get(outcome);
+  const rawLevels = getLevels(rows.map((r) => toLbl(r[outcome])));
+  const orderedLevels = sortLevelsSmart(rawLevels, outMeta?.levels);
+  const K = orderedLevels.length;
+  if (K < 3) {
+    throw new StatsAdvError(`La regresión logística ordinal requiere ≥ 3 niveles ordenados en '${outcome}' (detectados: ${K}). Para 2 niveles usa regresión logística binaria.`);
+  }
+
+  const predSpecs = predictors.map((pv) => {
+    const meta = varMap.get(pv);
+    const t = meta?.type ?? "numeric";
+    if (t === "categorical" || t === "binary") {
+      const lvs = sortLevelsSmart(getLevels(rows.map((r) => toLbl(r[pv]))), meta?.levels);
+      return { name: pv, kind: "categorical" as const, levels: lvs };
+    }
+    const lvs = t === "ordinal" ? sortLevelsSmart(rows.map((r) => toLbl(r[pv])).filter((x): x is string => x !== null), meta?.levels) : [];
+    return { name: pv, kind: "numeric" as const, isOrd: t === "ordinal", levels: lvs };
+  });
+
+  const termNames: string[] = [];
+  const isContinuousCol: boolean[] = [];
+  predSpecs.forEach((ps) => {
+    if (ps.kind === "categorical") {
+      if (ps.levels.length < 2) throw new StatsAdvError(`El predictor '${ps.name}' necesita al menos 2 categorías.`);
+      for (let l = 1; l < ps.levels.length; l++) {
+        termNames.push(`${ps.name}: ${ps.levels[l]}`);
+        isContinuousCol.push(false);
+      }
+    } else {
+      termNames.push(ps.name);
+      isContinuousCol.push(true);
+    }
+  });
+
+  const Xraw: number[][] = [];
+  const yIdx: number[] = [];
+  for (const r of rows) {
+    const yLbl = toLbl(r[outcome]);
+    if (yLbl === null) continue;
+    const yi = orderedLevels.indexOf(yLbl);
+    if (yi < 0) continue;
+    const xRow: number[] = [];
+    let ok = true;
+    for (const ps of predSpecs) {
+      if (ps.kind === "categorical") {
+        const lbl = toLbl(r[ps.name]);
+        if (lbl === null) {
+          ok = false;
+          break;
+        }
+        for (let l = 1; l < ps.levels.length; l++) xRow.push(lbl === ps.levels[l] ? 1 : 0);
+      } else {
+        const v = toNumericOrOrdinal(r[ps.name], ps.levels, ps.isOrd);
+        if (v === null) {
+          ok = false;
+          break;
+        }
+        xRow.push(v);
+      }
+    }
+    if (ok) {
+      Xraw.push(xRow);
+      yIdx.push(yi);
+    }
+  }
+
+  const n = Xraw.length;
+  const p = termNames.length;
+  const M = K - 1;
+  if (n < p + M + 4) throw new StatsAdvError("Insuficientes observaciones completas para ajustar regresión logística ordinal.");
+
+  // Standardize numeric predictors internally for numerical stability
+  const colMeans = termNames.map((_, j) => (isContinuousCol[j] ? mean(Xraw.map((r) => r[j])) : 0));
+  const colSds = termNames.map((_, j) => {
+    if (!isContinuousCol[j]) return 1;
+    const s = sd(Xraw.map((r) => r[j]), colMeans[j]);
+    return Number.isFinite(s) && s > 1e-8 ? s : 1;
+  });
+  const Xz = Xraw.map((r) => r.map((v, j) => (v - colMeans[j]) / colSds[j]));
+
+  const sigmoid = (z: number) => (z >= 0 ? 1 / (1 + Math.exp(-Math.min(35, z))) : Math.exp(Math.max(-35, z)) / (1 + Math.exp(Math.max(-35, z))));
+
+  // Unpack unconstrained theta -> strictly increasing thresholds alpha[0..M-1] and slopes beta[0..p-1]
+  const unpack = (theta: number[]) => {
+    const beta = theta.slice(0, p);
+    const alpha = new Array<number>(M);
+    alpha[0] = theta[p];
+    for (let m = 1; m < M; m++) {
+      alpha[m] = alpha[m - 1] + Math.exp(Math.max(-15, Math.min(10, theta[p + m])));
+    }
+    return { beta, alpha };
+  };
+
+  const nllAndGradRaw = (Xmat: number[][], beta: number[], alpha: number[]): { nll: number } => {
+    let ll = 0;
+    for (let i = 0; i < n; i++) {
+      const eta = Xmat[i].reduce((s, xv, j) => s + xv * beta[j], 0);
+      const y = yIdx[i];
+      const pUp = y === M ? 1 : sigmoid(alpha[y] - eta);
+      const pLo = y === 0 ? 0 : sigmoid(alpha[y - 1] - eta);
+      const prob = Math.max(1e-15, pUp - pLo);
+      ll += Math.log(prob);
+    }
+    return { nll: -ll };
+  };
+
+  const evalObj = (theta: number[]): number => {
+    const { beta, alpha } = unpack(theta);
+    return nllAndGradRaw(Xz, beta, alpha).nll;
+  };
+
+  const gradObj = (theta: number[]): number[] => {
+    const eps = 1e-5;
+    const g = new Array<number>(theta.length);
+    for (let k = 0; k < theta.length; k++) {
+      const tp = [...theta];
+      const tm = [...theta];
+      tp[k] += eps;
+      tm[k] -= eps;
+      g[k] = (evalObj(tp) - evalObj(tm)) / (2 * eps);
+    }
+    return g;
+  };
+
+  // Initialize thresholds from empirical cumulative proportions
+  const dim = p + M;
+  const theta = new Array<number>(dim).fill(0);
+  const counts = new Array<number>(K).fill(0);
+  yIdx.forEach((yi) => counts[yi]++);
+  let cum = 0;
+  const initAlphas: number[] = [];
+  for (let m = 0; m < M; m++) {
+    cum += counts[m];
+    const prop = Math.min(0.98, Math.max(0.02, cum / n));
+    initAlphas.push(Math.log(prop / (1 - prop)));
+  }
+  theta[p] = initAlphas[0];
+  for (let m = 1; m < M; m++) {
+    theta[p + m] = Math.log(Math.max(0.05, initAlphas[m] - initAlphas[m - 1]));
+  }
+
+  // Null log-likelihood (intercepts only)
+  let llNull = 0;
+  for (let k = 0; k < K; k++) {
+    if (counts[k] > 0) llNull += counts[k] * Math.log(counts[k] / n);
+  }
+
+  // BFGS optimization
+  let xCur = [...theta];
+  let fCur = evalObj(xCur);
+  let gCur = gradObj(xCur);
+  let H: number[][] = Array.from({ length: dim }, (_, i) => Array.from({ length: dim }, (__, j) => (i === j ? 1 : 0)));
+
+  for (let iter = 0; iter < 120; iter++) {
+    const gNorm = Math.sqrt(gCur.reduce((s, v) => s + v * v, 0));
+    if (gNorm < 1e-5) break;
+    const dir = matMulVec(H, gCur).map((v) => -v);
+    let stepSize = 1.0;
+    const slope0 = dir.reduce((s, d, i) => s + d * gCur[i], 0);
+    if (slope0 >= 0) {
+      H = Array.from({ length: dim }, (_, i) => Array.from({ length: dim }, (__, j) => (i === j ? 1 : 0)));
+      continue;
+    }
+    let xNext = xCur;
+    let fNext = fCur;
+    for (let ls = 0; ls < 20; ls++) {
+      xNext = xCur.map((v, i) => v + stepSize * dir[i]);
+      fNext = evalObj(xNext);
+      if (fNext <= fCur + 1e-4 * stepSize * slope0) break;
+      stepSize *= 0.5;
+    }
+    const gNext = gradObj(xNext);
+    const sVec = xNext.map((v, i) => v - xCur[i]);
+    const yVecDiff = gNext.map((v, i) => v - gCur[i]);
+    const sy = sVec.reduce((acc, v, i) => acc + v * yVecDiff[i], 0);
+    if (sy > 1e-10) {
+      const Hy = matMulVec(H, yVecDiff);
+      const yHy = yVecDiff.reduce((acc, v, i) => acc + v * Hy[i], 0);
+      for (let i = 0; i < dim; i++) {
+        for (let j = 0; j < dim; j++) {
+          H[i][j] += ((sy + yHy) * sVec[i] * sVec[j]) / (sy * sy) - (Hy[i] * sVec[j] + sVec[i] * Hy[j]) / sy;
+        }
+      }
+    }
+    xCur = xNext;
+    fCur = fNext;
+    gCur = gNext;
+    if (Math.max(...sVec.map(Math.abs)) < 1e-6) break;
+  }
+
+  const { beta: betaScaled, alpha: alphaScaled } = unpack(xCur);
+  // Map standardized slopes/thresholds back to original predictor units:
+  // eta_orig = sum (beta_scaled_j / sd_j) * x_j, threshold shift = sum (beta_scaled_j * mean_j / sd_j)
+  const betaOrig = betaScaled.map((b, j) => b / colSds[j]);
+  const threshShift = betaScaled.reduce((s, b, j) => s + (b * colMeans[j]) / colSds[j], 0);
+  const alphaOrig = alphaScaled.map((a) => a + threshShift);
+
+  // Numerical Hessian in natural (betaOrig, alphaOrig) space for Wald SEs
+  const natEval = (vec: number[]) => nllAndGradRaw(Xraw, vec.slice(0, p), vec.slice(p)).nll;
+  const natOpt = [...betaOrig, ...alphaOrig];
+  const f0 = natEval(natOpt);
+  const hess: number[][] = Array.from({ length: dim }, () => new Array(dim).fill(0));
+  const hStep = natOpt.map((v) => Math.max(1e-4, Math.abs(v) * 1e-4));
+  for (let i = 0; i < dim; i++) {
+    const vp = [...natOpt];
+    const vm = [...natOpt];
+    vp[i] += hStep[i];
+    vm[i] -= hStep[i];
+    hess[i][i] = (natEval(vp) - 2 * f0 + natEval(vm)) / (hStep[i] * hStep[i]);
+    for (let j = i + 1; j < dim; j++) {
+      const vpp = [...natOpt];
+      const vpm = [...natOpt];
+      const vmp = [...natOpt];
+      const vmm = [...natOpt];
+      vpp[i] += hStep[i]; vpp[j] += hStep[j];
+      vpm[i] += hStep[i]; vpm[j] -= hStep[j];
+      vmp[i] -= hStep[i]; vmp[j] += hStep[j];
+      vmm[i] -= hStep[i]; vmm[j] -= hStep[j];
+      const val = (natEval(vpp) - natEval(vpm) - natEval(vmp) + natEval(vmm)) / (4 * hStep[i] * hStep[j]);
+      hess[i][j] = hess[j][i] = val;
+    }
+  }
+  const covNat = invertMatrix(hess);
+
+  const llModel = -fCur;
+  const pseudoR2 = llNull !== 0 ? Math.max(0, 1 - llModel / llNull) : 0;
+  const lrChi2 = Math.max(0, 2 * (llModel - llNull));
+  const lrP = chi2PvalAdv(lrChi2, p);
+  const aic = -2 * llModel + 2 * dim;
+
+  // Classification accuracy & Somers' D / Harrell's C concordance
+  let correct = 0;
+  let concordant = 0;
+  let discordant = 0;
+  let tied = 0;
+  const scores = Xraw.map((xRow) => xRow.reduce((s, xv, j) => s + xv * betaOrig[j], 0));
+  for (let i = 0; i < n; i++) {
+    const probs = new Array<number>(K);
+    let prev = 0;
+    for (let m = 0; m < M; m++) {
+      const cp = sigmoid(alphaOrig[m] - scores[i]);
+      probs[m] = Math.max(0, cp - prev);
+      prev = cp;
+    }
+    probs[K - 1] = Math.max(0, 1 - prev);
+    const predCls = probs.indexOf(Math.max(...probs));
+    if (predCls === yIdx[i]) correct++;
+    for (let j = i + 1; j < n; j++) {
+      if (yIdx[i] === yIdx[j]) continue;
+      const dy = yIdx[i] - yIdx[j];
+      const ds = scores[i] - scores[j];
+      if (ds === 0) tied++;
+      else if (dy * ds > 0) concordant++;
+      else discordant++;
+    }
+  }
+  const totalPairs = concordant + discordant + tied;
+  const cIndex = totalPairs > 0 ? (concordant + 0.5 * tied) / totalPairs : 0.5;
+  const accPct = (correct / n) * 100;
+
+  const coefRows: Cell[][] = [];
+  const orChart: Record<string, Cell>[] = [];
+  termNames.forEach((t, j) => {
+    const se = covNat ? Math.sqrt(Math.max(1e-12, covNat[j][j])) : 0;
+    const z = se > 0 ? betaOrig[j] / se : 0;
+    const pVal = se > 0 ? 2 * (1 - normCdfAdv(Math.abs(z))) : NaN;
+    const orVal = Math.exp(Math.max(-20, Math.min(20, betaOrig[j])));
+    const lo = Math.exp(Math.max(-20, Math.min(20, betaOrig[j] - 1.96 * se)));
+    const hi = Math.exp(Math.max(-20, Math.min(20, betaOrig[j] + 1.96 * se)));
+    coefRows.push([t, rn(betaOrig[j], 4), se > 0 ? rn(se, 4) : "—", rn(z, 3), fp(pVal), rn(orVal, 3), se > 0 ? `${rn(lo, 3)} – ${rn(hi, 3)}` : "—"]);
+    orChart.push({ category: t, OR: rn(orVal, 3) });
+  });
+
+  const cutRows: Cell[][] = alphaOrig.map((a, m) => {
+    const se = covNat ? Math.sqrt(Math.max(1e-12, covNat[p + m][p + m])) : 0;
+    const z = se > 0 ? a / se : 0;
+    const pVal = se > 0 ? 2 * (1 - normCdfAdv(Math.abs(z))) : NaN;
+    return [`${orderedLevels[m]} | ${orderedLevels[m + 1]}`, rn(a, 4), se > 0 ? rn(se, 4) : "—", rn(z, 3), fp(pVal)];
+  });
+
+  return {
+    title: `Regresión logística ordinal (Odds Proporcionales): ${outcome}`,
+    tables: [
+      {
+        title: "Ajuste global y discriminación ordinal",
+        columns: ["N", "Niveles", "Log-Verosimilitud", "Pseudo R² (McFadden)", "χ² (LR)", "p (LR)", "AIC", "C-index", "Exactitud"],
+        rows: [[n, K, rn(llModel, 2), rn(pseudoR2, 3), rn(lrChi2, 2), fp(lrP), rn(aic, 1), rn(cIndex, 3), `${rn(accPct, 1)}%`]],
+        note: `Orden evaluado: ${orderedLevels.join(" < ")}.`,
+      },
+      {
+        title: "Coeficientes (Odds Ratios Proporcionales ajustados)",
+        columns: ["Término", "β", "EE", "z", "p", "OR proporcional", "IC 95% OR"],
+        rows: coefRows,
+        note: "OR > 1 indica mayor probabilidad acumulada de situarse en categorías superiores del desenlace.",
+      },
+      {
+        title: "Puntos de corte / umbrales acumulados (α)",
+        columns: ["Umbral", "Estimación α", "EE", "z", "p"],
+        rows: cutRows,
+        note: "Modelo de logit acumulado: P(Y ≤ k | X) = logit⁻¹(α_k − Xβ).",
+      },
+    ],
+    charts: [{ type: "bar", title: "Odds Ratios proporcionales ajustados", x: "category", series: ["OR"], data: orChart, meta: { refline: 1 } }],
+    summary: `Regresión ordinal (N=${n}, ${K} niveles): Pseudo R² = ${rn(pseudoR2, 3)}, C-index = ${rn(cIndex, 3)}, χ²(LR) = ${rn(lrChi2, 2)}, p = ${fp(lrP)}.`,
+  };
+}
+

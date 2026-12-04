@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { buildValidatedAnalysisSpec, VALID_TEST_NAMES } from "../shared/analysisSpec.ts";
+import { buildValidatedAnalysisSpec, extractReferencedVariables, VALID_TEST_NAMES } from "../shared/analysisSpec.ts";
 import { applyCohortPreparation, buildCohortPrepPythonSnippet } from "../shared/cohortPrep.ts";
 import { buildReproduciblePythonScript, computeDatasetSha256, computeSpecHash } from "../server/analysisProvenance.ts";
 import { signAuditEntry, verifyAuditChain } from "../server/auditChain.ts";
@@ -26,7 +26,7 @@ describe("Avicena Phase 1 — AnalysisSpec, Provenance & Golden Biostatistics", 
     assert.equal(valid.test, "cox_ph");
     assert.equal(valid.options.seed, 123);
     assert.equal(valid.options.tieMethod, "efron");
-    assert.equal(VALID_TEST_NAMES.length, 30);
+    assert.equal(VALID_TEST_NAMES.length, 34);
 
     assert.throws(() =>
       buildValidatedAnalysisSpec("friedman", { vars: ["v1", "v2"] })
@@ -316,6 +316,111 @@ describe("Avicena Phase 1 — AnalysisSpec, Provenance & Golden Biostatistics", 
     });
     assert.equal(tsArima.tables[2].rows.length, 4);
     assert.equal(tsArima.charts[0].type, "line");
+  });
+
+  it("validates Bland-Altman, ANCOVA, PCA, Ordinal Logistic Regression and upgraded ICC models", () => {
+    const variables: Variable[] = [
+      { name: "tratamiento", label: "Tratamiento", type: "categorical", levels: ["Control", "Activo", "Combinado"] },
+      { name: "pas_pre", label: "PAS basal", type: "numeric", levels: [] },
+      { name: "pas_post", label: "PAS 12s", type: "numeric", levels: [] },
+      { name: "edad", label: "Edad", type: "numeric", levels: [] },
+      { name: "m1", label: "Método 1", type: "numeric", levels: [] },
+      { name: "m2", label: "Método 2", type: "numeric", levels: [] },
+      { name: "v1", label: "V1", type: "numeric", levels: [] },
+      { name: "v2", label: "V2", type: "numeric", levels: [] },
+      { name: "v3", label: "V3", type: "numeric", levels: [] },
+      { name: "gravedad", label: "Gravedad", type: "ordinal", levels: ["Leve", "Moderado", "Grave"] },
+      { name: "biomarcador", label: "Biomarcador", type: "numeric", levels: [] },
+    ];
+
+    // 1. ICC variants (ICC2_1, ICC3_1, ICC2_k) + schema validation
+    const iccSpec = buildValidatedAnalysisSpec("icc", { vars: ["m1", "m2"], icc_type: "ICC2_k" });
+    if (iccSpec.test !== "icc") assert.fail("Expected icc spec");
+    assert.equal(iccSpec.params.icc_type, "ICC2_k");
+
+    const baRows: Record<string, Cell>[] = [
+      { m1: 120, m2: 118, tratamiento: "Control", pas_pre: 140, pas_post: 138, edad: 50, v1: 10, v2: 20, v3: 5, gravedad: "Leve", biomarcador: 1.1 },
+      { m1: 132, m2: 129, tratamiento: "Control", pas_pre: 145, pas_post: 142, edad: 54, v1: 12, v2: 24, v3: 6, gravedad: "Leve", biomarcador: 1.5 },
+      { m1: 144, m2: 140, tratamiento: "Control", pas_pre: 150, pas_post: 147, edad: 58, v1: 14, v2: 28, v3: 7, gravedad: "Leve", biomarcador: 1.9 },
+      { m1: 155, m2: 152, tratamiento: "Control", pas_pre: 155, pas_post: 151, edad: 62, v1: 16, v2: 31, v3: 8, gravedad: "Moderado", biomarcador: 2.0 },
+      { m1: 162, m2: 159, tratamiento: "Control", pas_pre: 160, pas_post: 156, edad: 65, v1: 18, v2: 35, v3: 9, gravedad: "Moderado", biomarcador: 2.3 },
+      { m1: 128, m2: 126, tratamiento: "Activo", pas_pre: 142, pas_post: 130, edad: 51, v1: 11, v2: 21, v3: 9, gravedad: "Leve", biomarcador: 1.6 },
+      { m1: 136, m2: 133, tratamiento: "Activo", pas_pre: 148, pas_post: 134, edad: 55, v1: 13, v2: 25, v3: 10, gravedad: "Moderado", biomarcador: 2.4 },
+      { m1: 146, m2: 142, tratamiento: "Activo", pas_pre: 152, pas_post: 137, edad: 60, v1: 15, v2: 29, v3: 12, gravedad: "Moderado", biomarcador: 2.8 },
+      { m1: 158, m2: 154, tratamiento: "Activo", pas_pre: 158, pas_post: 141, edad: 63, v1: 17, v2: 33, v3: 13, gravedad: "Moderado", biomarcador: 3.1 },
+      { m1: 168, m2: 165, tratamiento: "Activo", pas_pre: 164, pas_post: 145, edad: 67, v1: 19, v2: 37, v3: 14, gravedad: "Grave", biomarcador: 3.5 },
+      { m1: 118, m2: 116, tratamiento: "Combinado", pas_pre: 144, pas_post: 122, edad: 49, v1: 9, v2: 18, v3: 15, gravedad: "Leve", biomarcador: 1.8 },
+      { m1: 130, m2: 127, tratamiento: "Combinado", pas_pre: 149, pas_post: 126, edad: 53, v1: 11, v2: 22, v3: 16, gravedad: "Moderado", biomarcador: 2.9 },
+      { m1: 141, m2: 138, tratamiento: "Combinado", pas_pre: 154, pas_post: 129, edad: 57, v1: 13, v2: 26, v3: 18, gravedad: "Grave", biomarcador: 3.7 },
+      { m1: 150, m2: 147, tratamiento: "Combinado", pas_pre: 159, pas_post: 133, edad: 61, v1: 15, v2: 30, v3: 20, gravedad: "Grave", biomarcador: 4.1 },
+      { m1: 160, m2: 157, tratamiento: "Combinado", pas_pre: 165, pas_post: 137, edad: 66, v1: 17, v2: 34, v3: 21, gravedad: "Grave", biomarcador: 4.6 },
+      { m1: 125, m2: 123, tratamiento: "Control", pas_pre: 138, pas_post: 136, edad: 48, v1: 10, v2: 19, v3: 4, gravedad: "Leve", biomarcador: 1.2 },
+      { m1: 138, m2: 135, tratamiento: "Activo", pas_pre: 150, pas_post: 136, edad: 59, v1: 14, v2: 27, v3: 11, gravedad: "Moderado", biomarcador: 2.6 },
+      { m1: 148, m2: 145, tratamiento: "Combinado", pas_pre: 156, pas_post: 131, edad: 60, v1: 16, v2: 32, v3: 19, gravedad: "Grave", biomarcador: 4.2 },
+    ];
+
+    const icc2k = runStatTest("icc", baRows, variables, { vars: ["m1", "m2"], icc_type: "ICC2_k" });
+    assert.ok(icc2k.summary.includes("ICC(2,k)"));
+    assert.equal(icc2k.tables[0].rows.length, 4);
+    assert.equal(icc2k.charts[0].type, "scatter");
+
+    // 2. Bland-Altman (systematic positive bias m1 > m2 ~ 2.9, LoA lines in chart meta)
+    const baSpec = buildValidatedAnalysisSpec("bland_altman", { var1: "m1", var2: "m2" });
+    assert.deepEqual(extractReferencedVariables(baSpec).sort(), ["m1", "m2"]);
+    const baRes = runStatTest("bland_altman", baRows, variables, { var1: "m1", var2: "m2" });
+    const biasVal = Number(baRes.tables[0].rows[1][1]);
+    const loaLow = Number(baRes.tables[0].rows[3][1]);
+    const loaHigh = Number(baRes.tables[0].rows[4][1]);
+    assert.ok(biasVal > 2.0 && biasVal < 4.0, `Expected bias near ~2.9, got ${biasVal}`);
+    assert.ok(loaLow < biasVal && biasVal < loaHigh);
+    assert.equal(baRes.charts[0].type, "scatter");
+    assert.ok(typeof baRes.charts[0].meta?.loaLow === "number");
+    assert.ok(typeof baRes.charts[0].meta?.loaHigh === "number");
+
+    // 3. ANCOVA (outcome ~ group + covariates; extractReferencedVariables must include covariates)
+    const ancSpec = buildValidatedAnalysisSpec("ancova", {
+      outcome: "pas_post",
+      group: "tratamiento",
+      covariates: ["pas_pre", "edad"],
+    });
+    assert.deepEqual(extractReferencedVariables(ancSpec).sort(), ["edad", "pas_post", "pas_pre", "tratamiento"]);
+    const ancRes = runStatTest("ancova", baRows, variables, ancSpec.params);
+    assert.equal(ancRes.tables.length, 3);
+    assert.ok(ancRes.tables[0].rows.some((r) => String(r[0]).includes("pas_pre")));
+    assert.ok(Number(ancRes.tables[0].rows[0][6]) > 0.85, "Expected high partial eta^2 for tratamiento after adjusting for baseline PAS");
+    assert.equal(ancRes.tables[2].rows.length, 3); // 3 pairwise Holm contrasts across 3 groups
+    assert.equal(ancRes.charts[0].type, "bar");
+
+    // 4. PCA (standardized eigenvalues sum to p=3, variance sums to 100%, KMO + Bartlett + Scree + CP1/CP2)
+    const pcaSpec = buildValidatedAnalysisSpec("pca", { vars: ["v1", "v2", "v3"], scale: "true", group: "tratamiento" });
+    if (pcaSpec.test !== "pca") assert.fail("Expected pca spec");
+    assert.equal(pcaSpec.params.scale, true);
+    assert.deepEqual(extractReferencedVariables(pcaSpec).sort(), ["tratamiento", "v1", "v2", "v3"]);
+    const pcaRes = runStatTest("pca", baRows, variables, pcaSpec.params);
+    assert.equal(pcaRes.tables.length, 3);
+    const eigSum = pcaRes.tables[1].rows.reduce((s, r) => s + Number(r[1]), 0);
+    assert.ok(Math.abs(eigSum - 3) < 0.05, `Expected sum of eigenvalues = 3, got ${eigSum}`);
+    assert.equal(pcaRes.charts[0].type, "bar");
+    assert.equal(pcaRes.charts[1].type, "scatter");
+    assert.equal(pcaRes.charts[1].meta?.refZero, true);
+
+    // 5. Ordinal Logistic Regression (proportional odds on 3-level ordinal outcome)
+    const ordSpec = buildValidatedAnalysisSpec("ordinal_logreg", {
+      outcome: "gravedad",
+      predictors: ["biomarcador", "edad"],
+    });
+    assert.deepEqual(extractReferencedVariables(ordSpec).sort(), ["biomarcador", "edad", "gravedad"]);
+    const ordRes = runStatTest("ordinal_logreg", baRows, variables, ordSpec.params);
+    assert.equal(ordRes.tables.length, 3);
+    const pseudoR2 = Number(ordRes.tables[0].rows[0][3]);
+    const cIndex = Number(ordRes.tables[0].rows[0][7]);
+    const orBiom = Number(ordRes.tables[1].rows[0][5]);
+    const alpha1 = Number(ordRes.tables[2].rows[0][1]);
+    const alpha2 = Number(ordRes.tables[2].rows[1][1]);
+    assert.ok(pseudoR2 > 0.3, `Expected Pseudo R² > 0.3, got ${pseudoR2}`);
+    assert.ok(cIndex > 0.85, `Expected C-index > 0.85, got ${cIndex}`);
+    assert.ok(orBiom > 1.0, `Expected proportional OR > 1 for biomarcador, got ${orBiom}`);
+    assert.ok(alpha1 < alpha2, `Expected strictly increasing thresholds alpha1 (${alpha1}) < alpha2 (${alpha2})`);
   });
 
   it("enforces zero fabricated numbers in AI narratives and resolves {{resultado.*}} placeholders", () => {

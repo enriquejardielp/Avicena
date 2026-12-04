@@ -435,3 +435,512 @@ export function sanitizeFormField(field: FormField): FormField {
 
   return clean;
 }
+
+export const CLINICAL_EDIT_REASON_PRESETS = [
+  "Corrección de error de transcripción",
+  "Actualización con informe fuente",
+  "Resolución de query de monitorización",
+  "Dato completado tras verificación",
+] as const;
+
+export function validateCrfFieldValue(
+  field: FormField,
+  value: unknown,
+  options?: { checkRequired?: boolean }
+): string | null {
+  const isEmpty =
+    value === null ||
+    value === undefined ||
+    (typeof value === "string" && value.trim() === "") ||
+    (Array.isArray(value) && value.length === 0);
+
+  if (isEmpty) {
+    if (options?.checkRequired && field.required && !field.calculated) {
+      return `El campo obligatorio «${field.label}» está vacío.`;
+    }
+    return null;
+  }
+
+  if (field.type === "number") {
+    const num = typeof value === "number" ? value : Number(String(value).replace(",", "."));
+    if (!Number.isFinite(num)) {
+      return "Introduce un valor numérico válido.";
+    }
+    if (field.min !== null && num < field.min) {
+      return `Por debajo del mínimo clínico (${field.min}${field.unit ? ` ${field.unit}` : ""}).`;
+    }
+    if (field.max !== null && num > field.max) {
+      return `Supera el máximo clínico (${field.max}${field.unit ? ` ${field.unit}` : ""}).`;
+    }
+  }
+
+  return null;
+}
+
+export function areCrfValuesEqual(a: unknown, b: unknown): boolean {
+  const norm = (v: unknown): string => {
+    if (v === null || v === undefined) return "";
+    if (Array.isArray(v)) return v.map((x) => String(x).trim()).filter(Boolean).join(", ");
+    if (typeof v === "number") return Number.isFinite(v) ? String(Math.round(v * 10000) / 10000) : "";
+    const s = String(v).trim();
+    if (s === "") return "";
+    if (/^-?\d+([.,]\d+)?$/.test(s)) {
+      const n = Number(s.replace(",", "."));
+      if (Number.isFinite(n)) return String(Math.round(n * 10000) / 10000);
+    }
+    return s;
+  };
+  return norm(a) === norm(b);
+}
+
+export interface ClinicalFormTemplate {
+  id: string;
+  name: string;
+  subtitle: string;
+  description: string;
+  fields: FormField[];
+}
+
+export const CLINICAL_FORM_TEMPLATES: ClinicalFormTemplate[] = [
+  {
+    id: "basal_antropo_vitales",
+    name: "Basal: Demografía y Constantes Vitales",
+    subtitle: "Incluye IMC automático y validación PAS ≥ PAD",
+    description: "Recogida basal estructurada con datos demográficos, antropometría y constantes clínicas.",
+    fields: [
+      {
+        name: "id_paciente",
+        label: "ID del participante",
+        type: "text",
+        required: true,
+        choices: [],
+        min: null,
+        max: null,
+        unit: "",
+        help: "Código pseudonimizado del estudio",
+      },
+      {
+        name: "sexo",
+        label: "Sexo biológico",
+        type: "radio",
+        required: true,
+        choices: ["Mujer", "Hombre"],
+        min: null,
+        max: null,
+        unit: "",
+        help: "",
+      },
+      {
+        name: "edad",
+        label: "Edad",
+        type: "number",
+        required: true,
+        choices: [],
+        min: 18,
+        max: 110,
+        unit: "años",
+        help: "",
+      },
+      {
+        name: "peso_kg",
+        label: "Peso corporal",
+        type: "number",
+        required: false,
+        choices: [],
+        min: 25,
+        max: 280,
+        unit: "kg",
+        help: "",
+      },
+      {
+        name: "talla_cm",
+        label: "Talla",
+        type: "number",
+        required: false,
+        choices: [],
+        min: 90,
+        max: 230,
+        unit: "cm",
+        help: "",
+      },
+      {
+        name: "imc",
+        label: "IMC calculado",
+        type: "number",
+        required: false,
+        choices: [],
+        min: 10,
+        max: 80,
+        unit: "kg/m²",
+        help: "Calculado automáticamente a partir de peso y talla",
+        calculated: { kind: "bmi", leftVar: "peso_kg", rightVar: "talla_cm" },
+      },
+      {
+        name: "pad_mmhg",
+        label: "Presión arterial diastólica (PAD)",
+        type: "number",
+        required: false,
+        choices: [],
+        min: 30,
+        max: 160,
+        unit: "mmHg",
+        help: "",
+      },
+      {
+        name: "pas_mmhg",
+        label: "Presión arterial sistólica (PAS)",
+        type: "number",
+        required: false,
+        choices: [],
+        min: 50,
+        max: 260,
+        unit: "mmHg",
+        help: "",
+        cross_check: {
+          otherField: "pad_mmhg",
+          op: ">=",
+          message: "La PAS debe ser mayor o igual que la PAD.",
+        },
+      },
+    ],
+  },
+  {
+    id: "seguimiento_longitudinal",
+    name: "Seguimiento Longitudinal por Visitas",
+    subtitle: "Ventanas temporales según protocolo + estado clínico",
+    description: "Control evolutivo longitudinal con evaluación de cumplimiento de ventana de visita.",
+    fields: [
+      {
+        name: "visita_estudio",
+        label: "Visita del protocolo",
+        type: "select",
+        required: true,
+        choices: [...DEFAULT_VISIT_CHOICES],
+        min: null,
+        max: null,
+        unit: "",
+        help: "Momento longitudinal del seguimiento",
+        visit_windows: DEFAULT_VISIT_WINDOWS,
+      },
+      {
+        name: "fecha_visita",
+        label: "Fecha de la visita",
+        type: "date",
+        required: true,
+        choices: [],
+        min: null,
+        max: null,
+        unit: "",
+        help: "Se evalúa frente a la fecha basal del participante",
+      },
+      {
+        name: "adherencia_tratamiento",
+        label: "Adherencia terapéutica",
+        type: "radio",
+        required: true,
+        choices: ["Completa (≥80%)", "Parcial (50–79%)", "Baja (<50%)"],
+        min: null,
+        max: null,
+        unit: "",
+        help: "",
+      },
+      {
+        name: "respuesta_clinica",
+        label: "Respuesta clínica global",
+        type: "select",
+        required: false,
+        choices: ["Remisión completa", "Mejoría parcial", "Estable", "Progresión"],
+        min: null,
+        max: null,
+        unit: "",
+        help: "",
+      },
+      {
+        name: "evento_clinico",
+        label: "¿Presentó evento clínico relevante desde la última visita?",
+        type: "yesno",
+        required: true,
+        choices: [],
+        min: null,
+        max: null,
+        unit: "",
+        help: "",
+      },
+      {
+        name: "detalle_evento",
+        label: "Descripción clínica del evento",
+        type: "textarea",
+        required: false,
+        choices: [],
+        min: null,
+        max: null,
+        unit: "",
+        help: "Visible únicamente si se registró un evento clínico",
+        visible_when: { field: "evento_clinico", op: "eq", value: "1" },
+      },
+    ],
+  },
+  {
+    id: "evento_adverso",
+    name: "Registro de Eventos Adversos (EA / EAS)",
+    subtitle: "Gravedad, causalidad y criterios de seriedad con lógica condicional",
+    description: "Formulario estructurado de farmacovigilancia clínica y seguridad del participante.",
+    fields: [
+      {
+        name: "termino_ea",
+        label: "Término médico del evento adverso",
+        type: "text",
+        required: true,
+        choices: [],
+        min: null,
+        max: null,
+        unit: "",
+        help: "Descripción clínica estandarizada sin datos identificativos",
+      },
+      {
+        name: "fecha_inicio_ea",
+        label: "Fecha de inicio",
+        type: "date",
+        required: true,
+        choices: [],
+        min: null,
+        max: null,
+        unit: "",
+        help: "",
+      },
+      {
+        name: "fecha_resolucion_ea",
+        label: "Fecha de resolución",
+        type: "date",
+        required: false,
+        choices: [],
+        min: null,
+        max: null,
+        unit: "",
+        help: "",
+        cross_check: {
+          otherField: "fecha_inicio_ea",
+          op: ">=",
+          message: "La fecha de resolución no puede ser anterior al inicio del evento.",
+        },
+      },
+      {
+        name: "gravedad_ea",
+        label: "Gravedad (CTCAE)",
+        type: "radio",
+        required: true,
+        choices: ["Grado 1 · Leve", "Grado 2 · Moderado", "Grado 3 · Grave", "Grado 4 · Riesgo vital"],
+        min: null,
+        max: null,
+        unit: "",
+        help: "",
+      },
+      {
+        name: "causalidad_ea",
+        label: "Relación causal con la intervención",
+        type: "select",
+        required: true,
+        choices: ["No relacionado", "Improbable", "Posible", "Probable", "Definitivo"],
+        min: null,
+        max: null,
+        unit: "",
+        help: "",
+      },
+      {
+        name: "es_eas",
+        label: "¿Cumple criterio de Evento Adverso Serio (EAS)?",
+        type: "yesno",
+        required: true,
+        choices: [],
+        min: null,
+        max: null,
+        unit: "",
+        help: "",
+      },
+      {
+        name: "criterio_seriedad",
+        label: "Criterio de seriedad",
+        type: "checkbox",
+        required: true,
+        choices: [
+          "Hospitalización o prolongación",
+          "Riesgo vital inmediato",
+          "Incapacidad persistente",
+          "Fallecimiento",
+          "Evento médicamente significativo",
+        ],
+        min: null,
+        max: null,
+        unit: "",
+        help: "",
+        visible_when: { field: "es_eas", op: "eq", value: "1" },
+      },
+    ],
+  },
+  {
+    id: "cuestionario_likert",
+    name: "Escala de Síntomas y Calidad de Vida",
+    subtitle: "Ítems ordinales estandarizados (0–4) y puntuación global",
+    description: "Cuestionario clínico cuantitativo listo para análisis de fiabilidad y escalas ordinales.",
+    fields: [
+      {
+        name: "dolor_intensidad",
+        label: "Intensidad de dolor percibido (EVA 0–10)",
+        type: "number",
+        required: true,
+        choices: [],
+        min: 0,
+        max: 10,
+        unit: "puntos",
+        help: "0 = ausencia de dolor, 10 = máximo dolor imaginable",
+      },
+      {
+        name: "limitacion_funcional",
+        label: "Limitación en actividades cotidianas",
+        type: "radio",
+        required: true,
+        choices: ["0 · Ninguna", "1 · Leve", "2 · Moderada", "3 · Intensa", "4 · Extrema"],
+        min: null,
+        max: null,
+        unit: "",
+        help: "",
+      },
+      {
+        name: "calidad_sueno",
+        label: "Calidad del descanso nocturno",
+        type: "radio",
+        required: true,
+        choices: ["Muy buena", "Buena", "Regular", "Mala", "Muy mala"],
+        min: null,
+        max: null,
+        unit: "",
+        help: "",
+      },
+      {
+        name: "observaciones_clinicas",
+        label: "Observaciones del evaluador",
+        type: "textarea",
+        required: false,
+        choices: [],
+        min: null,
+        max: null,
+        unit: "",
+        help: "",
+      },
+    ],
+  },
+];
+
+export interface CodebookVariableSummary {
+  name: string;
+  label: string;
+  type: "numeric" | "ordinal" | "categorical" | "binary" | "date" | "text";
+  totalRows: number;
+  validCount: number;
+  missingCount: number;
+  missingPct: number;
+  uniqueCount: number;
+  summaryText: string;
+  rangeText: string;
+  topCategories: Array<{ label: string; count: number; pct: number }>;
+  outlierCount: number;
+}
+
+function quantileSorted(sorted: number[], p: number): number {
+  if (!sorted.length) return 0;
+  const pos = (sorted.length - 1) * p;
+  const base = Math.floor(pos);
+  const rest = pos - base;
+  return sorted[base + 1] !== undefined
+    ? sorted[base] + rest * (sorted[base + 1] - sorted[base])
+    : sorted[base];
+}
+
+export function computeCodebookSummary(
+  variables: Array<{ name: string; label: string; type: "numeric" | "ordinal" | "categorical" | "binary" | "date" | "text"; levels: string[] }>,
+  rows: Record<string, Cell>[]
+): CodebookVariableSummary[] {
+  const totalRows = rows.length;
+  return variables.map((v) => {
+    const rawVals = rows.map((r) => r[v.name]);
+    const validRaw = rawVals.filter((val) => val !== null && val !== undefined && String(val).trim() !== "");
+    const validCount = validRaw.length;
+    const missingCount = totalRows - validCount;
+    const missingPct = totalRows > 0 ? Math.round((missingCount / totalRows) * 1000) / 10 : 0;
+
+    const strVals = validRaw.map((val) => String(val).trim());
+    const freq = new Map<string, number>();
+    for (const s of strVals) {
+      freq.set(s, (freq.get(s) ?? 0) + 1);
+    }
+    const uniqueCount = freq.size;
+
+    const topCategories = Array.from(freq.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 4)
+      .map(([label, count]) => ({
+        label,
+        count,
+        pct: validCount > 0 ? Math.round((count / validCount) * 1000) / 10 : 0,
+      }));
+
+    let summaryText = "—";
+    let rangeText = "—";
+    let outlierCount = 0;
+
+    if (v.type === "numeric" || v.type === "ordinal") {
+      const nums = validRaw
+        .map((val) => (typeof val === "number" ? val : Number(String(val).replace(",", ".").trim())))
+        .filter((n) => Number.isFinite(n))
+        .sort((a, b) => a - b);
+
+      if (nums.length > 0) {
+        const mean = nums.reduce((acc, x) => acc + x, 0) / nums.length;
+        const sd =
+          nums.length > 1
+            ? Math.sqrt(nums.reduce((acc, x) => acc + (x - mean) ** 2, 0) / (nums.length - 1))
+            : 0;
+        const q1 = quantileSorted(nums, 0.25);
+        const med = quantileSorted(nums, 0.5);
+        const q3 = quantileSorted(nums, 0.75);
+        const iqr = q3 - q1;
+        if (iqr > 0) {
+          const lo = q1 - 1.5 * iqr;
+          const hi = q3 + 1.5 * iqr;
+          outlierCount = nums.filter((n) => n < lo || n > hi).length;
+        }
+        const fmt = (n: number) => (Number.isInteger(n) ? String(n) : (Math.round(n * 100) / 100).toString());
+        summaryText = `Media ${fmt(mean)} ± ${fmt(sd)} · Mediana ${fmt(med)} [${fmt(q1)}–${fmt(q3)}]`;
+        rangeText = `${fmt(nums[0])} a ${fmt(nums[nums.length - 1])}`;
+      } else if (topCategories.length > 0) {
+        summaryText = topCategories.map((c) => `${c.label} (${c.pct}%)`).join(" · ");
+      }
+    } else if (v.type === "date") {
+      const sortedDates = [...strVals].sort();
+      if (sortedDates.length > 0) {
+        rangeText = `${sortedDates[0]} → ${sortedDates[sortedDates.length - 1]}`;
+        summaryText = `${uniqueCount} fechas distintas`;
+      }
+    } else if (topCategories.length > 0) {
+      summaryText = topCategories.map((c) => `${c.label}: ${c.count} (${c.pct}%)`).join(" · ");
+      rangeText = `${uniqueCount} ${uniqueCount === 1 ? "nivel" : "niveles"}`;
+    }
+
+    return {
+      name: v.name,
+      label: v.label || v.name,
+      type: v.type,
+      totalRows,
+      validCount,
+      missingCount,
+      missingPct,
+      uniqueCount,
+      summaryText,
+      rangeText,
+      topCategories,
+      outlierCount,
+    };
+  });
+}
+
+

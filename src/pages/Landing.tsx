@@ -226,15 +226,15 @@ export default function Landing() {
   const tickFill = theme === "dark" ? "#98989D" : "#6E6E73";
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F5F5F7] text-[#1D1D1F] dark:bg-black dark:text-[#F5F5F7]">
+    <div className="min-h-screen flex flex-col bg-transparent text-[#1D1D1F] dark:text-[#F5F5F7]">
       {/* Frosted Top Navigation */}
       <header
         className={cn(
-          "sticky top-0 z-40 h-14 border-b border-black/[0.06] bg-white/80 backdrop-blur-xl dark:border-white/[0.08] dark:bg-[#0D0D0F]/80",
+          "sticky top-0 z-40 h-14 border-b border-black/[0.06] bg-white/62 backdrop-blur-2xl backdrop-saturate-150 dark:border-white/[0.09] dark:bg-[#0B0D12]/68",
           reportOpen && "no-print"
         )}
       >
-        <div className="mx-auto flex h-full max-w-7xl items-center justify-between gap-6 px-4 sm:px-6">
+        <div className="flex h-full w-full items-center justify-between gap-6 px-4 sm:px-6 lg:px-10 xl:px-12">
           <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
             <img src="/avicena-logo.png" alt="Avicena" className="h-8 w-8 drop-shadow-xs" />
             <span className="font-heading text-[17px] font-semibold tracking-tight text-[#1D1D1F] dark:text-white">
@@ -265,7 +265,7 @@ export default function Landing() {
               onClick={toggleTheme}
               aria-label={theme === "dark" ? "Activar tema claro" : "Activar tema oscuro"}
               data-testid="theme-toggle"
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-black/[0.08] bg-white text-[#6E6E73] transition-colors hover:bg-[#F5F5F7] hover:text-[#1D1D1F] dark:border-white/[0.12] dark:bg-[#1C1C1E] dark:text-[#98989D] dark:hover:bg-[#2C2C2E] dark:hover:text-white"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-black/[0.08] bg-white/65 text-[#6E6E73] backdrop-blur-md transition-colors hover:bg-white/90 hover:text-[#1D1D1F] dark:border-white/[0.1] dark:bg-white/[0.06] dark:text-[#98989D] dark:hover:bg-white/[0.12] dark:hover:text-white"
             >
               {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
             </button>
@@ -273,21 +273,21 @@ export default function Landing() {
         </div>
       </header>
 
-      <main className={cn("mx-auto w-full max-w-7xl flex-1 px-4 py-10 sm:px-6 lg:py-14", reportOpen && "no-print")}>
+      <main className={cn("w-full flex-1 px-4 py-10 sm:px-6 lg:px-10 lg:py-12 xl:px-12", reportOpen && "no-print")}>
         <div className="grid w-full grid-cols-1 gap-10 lg:grid-cols-12 lg:items-center lg:gap-12">
           {/* Left Column: Crisp Editorial Positioning & Interactive Statistical Figure */}
-          <section className="lg:col-span-7 space-y-8">
+          <section className="lg:col-span-7 xl:col-span-8 space-y-8">
             <div className="space-y-4">
-              <h1 className="max-w-2xl font-heading text-4xl font-semibold tracking-[-0.03em] leading-[1.06] text-[#1D1D1F] sm:text-5xl dark:text-white text-balance">
+              <h1 className="max-w-3xl font-heading text-4xl font-semibold tracking-[-0.03em] leading-[1.06] text-[#1D1D1F] sm:text-5xl dark:text-white text-balance">
                 Tus cohortes, tus cuadernos clínicos y tu estadística, juntos.
               </h1>
-              <p className="max-w-xl text-base leading-relaxed text-[#6E6E73] sm:text-[17px] dark:text-[#A1A1A6]">
+              <p className="max-w-2xl text-base leading-relaxed text-[#6E6E73] sm:text-[17px] dark:text-[#A1A1A6]">
                 Diseña formularios para tu equipo, importa hojas en CSV o Excel y obtén tablas y gráficas listas para copiar directamente a Word.
               </p>
             </div>
 
             {/* Interactive Clinical Visualization Showcase */}
-            <div className="rounded-[22px] border border-black/[0.06] bg-white p-6 shadow-[0_1px_2px_rgba(0,0,0,0.03),0_16px_40px_-16px_rgba(0,0,0,0.08)] dark:border-white/[0.09] dark:bg-[#141416] dark:shadow-[0_16px_48px_-16px_rgba(0,0,0,0.75)]">
+            <div className="apple-card rounded-2xl p-6">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.06] pb-4 dark:border-white/[0.08]">
                 <div>
                   <h2 className="font-heading text-sm font-semibold text-[#1D1D1F] dark:text-white">
@@ -515,10 +515,10 @@ export default function Landing() {
               </div>
               <div>
                 <h3 className="font-heading text-sm font-semibold text-[#1D1D1F] dark:text-white">
-                  21 pruebas bioestadísticas
+                  34 análisis bioestadísticos
                 </h3>
                 <p className="mt-1 text-xs leading-relaxed text-[#6E6E73] dark:text-[#98989D]">
-                  Tabla 1, t de Student, Mann-Whitney, ANOVA, Friedman, Cox, Kaplan-Meier, ROC, Poisson y tamaño muestral.
+                  Tabla 1, t de Student, Mann-Whitney, ANCOVA, Bland-Altman, Cox, Kaplan-Meier, ROC, PCA, regresión ordinal y tamaño muestral.
                 </p>
               </div>
               <div>
@@ -532,9 +532,9 @@ export default function Landing() {
             </div>
           </section>
 
-          {/* Right Column: Apple-Style Authentication Panel */}
-          <aside className="lg:col-span-5">
-            <div className="rounded-[26px] border border-black/[0.07] bg-white p-7 sm:p-8 shadow-[0_1px_2px_rgba(0,0,0,0.03),0_20px_50px_-18px_rgba(0,0,0,0.1)] dark:border-white/[0.09] dark:bg-[#141416] dark:shadow-[0_24px_60px_-20px_rgba(0,0,0,0.85)]">
+          {/* Right Column: Translucent Authentication Panel */}
+          <aside className="lg:col-span-5 xl:col-span-4">
+            <div className="apple-card rounded-2xl p-7 sm:p-8">
               <div className="mb-6 flex flex-col items-center text-center">
                 <img src="/avicena-logo.png" alt="Avicena" className="h-12 w-12 drop-shadow-sm" />
                 <h2 className="mt-3.5 font-heading text-2xl font-semibold tracking-tight text-[#1D1D1F] dark:text-white">
@@ -842,7 +842,7 @@ export default function Landing() {
 
           {/* Asymmetric Bento Editorial Layout */}
           <div className="mt-10 grid grid-cols-1 gap-5 lg:grid-cols-12">
-            <article className="lg:col-span-7 rounded-[22px] border border-black/[0.07] bg-white p-7 dark:border-white/[0.09] dark:bg-[#141416]">
+            <article className="apple-card lg:col-span-7 rounded-2xl p-7">
               <p className="font-mono text-xs font-medium tabular-nums text-[#6E6E73] dark:text-[#98989D]">
                 01 · Separación de identidad
               </p>
@@ -854,7 +854,7 @@ export default function Landing() {
               </p>
             </article>
 
-            <article className="lg:col-span-5 rounded-[22px] border border-black/[0.07] bg-white p-7 dark:border-white/[0.09] dark:bg-[#141416]">
+            <article className="apple-card lg:col-span-5 rounded-2xl p-7">
               <p className="font-mono text-xs font-medium tabular-nums text-[#6E6E73] dark:text-[#98989D]">
                 02 · Mínimo privilegio
               </p>
@@ -866,7 +866,7 @@ export default function Landing() {
               </p>
             </article>
 
-            <article className="lg:col-span-4 rounded-[22px] border border-black/[0.07] bg-white p-7 dark:border-white/[0.09] dark:bg-[#141416]">
+            <article className="apple-card lg:col-span-4 rounded-2xl p-7">
               <p className="font-mono text-xs font-medium tabular-nums text-[#6E6E73] dark:text-[#98989D]">
                 03 · Acceso protegido
               </p>
@@ -878,7 +878,7 @@ export default function Landing() {
               </p>
             </article>
 
-            <article className="lg:col-span-4 rounded-[22px] border border-black/[0.07] bg-white p-7 dark:border-white/[0.09] dark:bg-[#141416]">
+            <article className="apple-card lg:col-span-4 rounded-2xl p-7">
               <p className="font-mono text-xs font-medium tabular-nums text-[#6E6E73] dark:text-[#98989D]">
                 04 · Trazabilidad clínica
               </p>
@@ -890,7 +890,7 @@ export default function Landing() {
               </p>
             </article>
 
-            <article className="lg:col-span-4 rounded-[22px] border border-black/[0.07] bg-white p-7 dark:border-white/[0.09] dark:bg-[#141416]">
+            <article className="apple-card lg:col-span-4 rounded-2xl p-7">
               <p className="font-mono text-xs font-medium tabular-nums text-[#6E6E73] dark:text-[#98989D]">
                 05 · Estadística e IA segura
               </p>
@@ -898,13 +898,13 @@ export default function Landing() {
                 Cálculo propio sin enviar pacientes a la IA
               </h3>
               <p className="mt-2.5 text-sm leading-relaxed text-[#424245] dark:text-[#D1D1D6]">
-                Las 21 pruebas estadísticas se calculan en el servidor de Avicena. La IA está apagada por defecto y bloquea de forma automática nombres, DNI, teléfonos o fechas si alguien intenta escribirlos.
+                Los 34 análisis estadísticos se calculan en el motor propio de Avicena con Python científico verificado. La IA está apagada por defecto y exige autorización explícita del estudio antes de interpretar resultados agregados.
               </p>
             </article>
           </div>
 
           {/* Honest Scope & Infrastructure Transparency Strip */}
-          <div className="mt-6 flex flex-col justify-between gap-5 rounded-[22px] border border-black/[0.07] bg-white/80 p-6 sm:flex-row sm:items-center dark:border-white/[0.09] dark:bg-[#141416]/80">
+          <div className="apple-card mt-6 flex flex-col justify-between gap-5 rounded-2xl p-6 sm:flex-row sm:items-center">
             <div className="max-w-3xl space-y-1">
               <h3 className="font-heading text-sm font-semibold text-[#1D1D1F] dark:text-white">
                 Transparencia sobre el uso con pacientes reales
@@ -927,11 +927,11 @@ export default function Landing() {
 
       <footer
         className={cn(
-          "border-t border-black/[0.06] bg-white/60 py-6 text-xs text-[#6E6E73] dark:border-white/[0.08] dark:bg-[#0D0D0F]/60 dark:text-[#98989D]",
+          "border-t border-black/[0.06] bg-white/55 py-6 text-xs text-[#6E6E73] backdrop-blur-xl dark:border-white/[0.08] dark:bg-[#0B0D12]/60 dark:text-[#98989D]",
           reportOpen && "no-print"
         )}
       >
-        <div className="mx-auto flex max-w-7xl flex-col items-start justify-between gap-3 px-4 sm:flex-row sm:items-center sm:px-6">
+        <div className="flex w-full flex-col items-start justify-between gap-3 px-4 sm:flex-row sm:items-center sm:px-6 lg:px-10 xl:px-12">
           <div className="flex items-center gap-2">
             <span className="font-heading font-semibold text-[#1D1D1F] dark:text-white">Avicena</span>
             <span>· Cuadernos de recogida de datos clínicos (EDC/eCRF) y bioestadística</span>

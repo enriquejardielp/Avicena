@@ -325,14 +325,14 @@ export function CopilotTab({
 
   if (!ds) {
     return (
-      <div className="apple-card rounded-3xl border border-dashed border-black/[0.12] bg-white p-14 text-center text-sm text-[#6E6E73] dark:border-white/[0.12] dark:bg-[#141416] dark:text-[#98989D]">
+      <div className="apple-card rounded-3xl border border-dashed border-black/[0.12] p-14 text-center text-sm text-[#6E6E73] dark:border-white/[0.12] dark:text-[#98989D]">
         Carga una base de datos en Datos para consultar al Asistente IA.
       </div>
     );
   }
 
   return (
-    <div className="apple-card flex flex-col overflow-hidden rounded-2xl border border-black/[0.06] bg-white dark:border-white/[0.08] dark:bg-[#141416]">
+    <div className="apple-card flex flex-col overflow-hidden rounded-2xl border border-black/[0.06] dark:border-white/[0.08]">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.05] px-5 py-3.5 dark:border-white/[0.06]">
         <div className="flex items-center gap-3">
@@ -367,7 +367,7 @@ export function CopilotTab({
               <button
                 type="button"
                 onClick={exportMarkdown}
-                className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-white px-3 py-1.5 text-xs font-medium text-[#1D1D1F] transition hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-black/[0.08] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1D1D1F] transition hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
               >
                 <Download className="h-3.5 w-3.5 text-[#6E6E73] dark:text-[#98989D]" />
                 Exportar .md
@@ -375,7 +375,7 @@ export function CopilotTab({
               <button
                 type="button"
                 onClick={() => void clearHistory()}
-                className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-white px-3 py-1.5 text-xs font-medium text-[#1D1D1F] transition hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-black/[0.08] bg-white px-2.5 py-1.5 text-xs font-medium text-[#1D1D1F] transition hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
                 data-testid="clear-chat-btn"
               >
                 <Trash2 className="h-3.5 w-3.5 text-[#6E6E73] dark:text-[#98989D]" />
@@ -397,14 +397,14 @@ export function CopilotTab({
       )}
 
       {/* Chat Transcript */}
-      <div ref={scrollRef} className="max-h-[600px] min-h-[400px] overflow-y-auto p-5 sm:p-6 space-y-5">
+      <div ref={scrollRef} className="clinical-scroll h-[calc(100vh-16.5rem)] min-h-[440px] overflow-y-auto p-5 sm:p-6 space-y-5">
         {messages.length === 0 && !streaming && (
-          <div className="mx-auto max-w-xl py-10 text-center">
+          <div className="mx-auto max-w-3xl py-8 text-center">
             <h4 className="font-heading text-lg font-semibold tracking-tight text-[#1D1D1F] dark:text-[#F5F5F7]">
-              Pregunta en lenguaje natural sobre «{ds.name}»
+              Consulta en lenguaje natural sobre «{ds.name}»
             </h4>
-            <p className="mt-1.5 text-xs text-[#6E6E73] dark:text-[#98989D]">
-              Selecciona la prueba adecuada, calcula el resultado real sobre tu cohorte y redacta la interpretación clínica. No incluyas datos identificativos en tus preguntas.
+            <p className="mt-1.5 text-xs leading-relaxed text-[#6E6E73] dark:text-[#98989D]">
+              El asistente selecciona la prueba bioestadística idónea, ejecuta los cálculos exactos sobre tu cohorte y redacta la interpretación clínica.
             </p>
             <div className="mt-6 grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-left">
               {suggestedPrompts.map((p, idx) => (
@@ -414,7 +414,7 @@ export function CopilotTab({
                   disabled={!aiAuthorized}
                   onClick={() => void sendMessage(p)}
                   data-testid={`copilot-preset-${idx}`}
-                  className="rounded-2xl border border-black/[0.06] bg-[#F5F5F7]/70 p-3.5 text-xs font-medium leading-relaxed text-[#1D1D1F] transition-all hover:border-[#0071E3]/40 hover:bg-[#0071E3]/[0.05] disabled:opacity-50 dark:border-white/[0.08] dark:bg-[#1C1C1E]/80 dark:text-[#E5E5EA] dark:hover:border-[#0A84FF]/40 dark:hover:bg-[#0A84FF]/[0.08]"
+                  className="rounded-xl border border-black/[0.07] bg-[#F5F5F7]/60 p-3.5 text-xs font-medium leading-relaxed text-[#1D1D1F] transition-all hover:border-[#0071E3]/45 hover:bg-[#0071E3]/[0.05] disabled:opacity-50 dark:border-white/[0.08] dark:bg-[#1C1C1E]/70 dark:text-[#E5E5EA] dark:hover:border-[#0A84FF]/45 dark:hover:bg-[#0A84FF]/[0.08]"
                 >
                   {p}
                 </button>
@@ -433,7 +433,7 @@ export function CopilotTab({
                   {m.content}
                 </div>
               ) : (
-                <div className="w-full max-w-4xl space-y-4 rounded-2xl border border-black/[0.06] bg-[#F5F5F7]/60 p-4 sm:p-5 dark:border-white/[0.08] dark:bg-[#1C1C1E]/60">
+                <div className="w-full max-w-[92%] xl:max-w-5xl space-y-4 rounded-2xl border border-black/[0.06] bg-white/55 p-4 backdrop-blur-md sm:p-5 dark:border-white/[0.08] dark:bg-white/[0.05]">
                   {stepResults.map((res, idx) => (
                     <div key={`${m.id}-step-${idx}`} className="space-y-2">
                       {stepResults.length > 1 && (
@@ -461,7 +461,7 @@ export function CopilotTab({
                             toast.error("No se pudo copiar el texto.");
                           }
                         }}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-white px-3 py-1 text-xs font-medium text-[#1D1D1F] transition hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#141416] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-black/[0.08] bg-white px-2.5 py-1 text-xs font-medium text-[#1D1D1F] transition hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#141416] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
                       >
                         {copiedMsgId === m.id ? (
                           <Check className="h-3.5 w-3.5 text-emerald-600" />
@@ -480,7 +480,7 @@ export function CopilotTab({
         })}
 
         {streaming && (
-          <div className="w-full max-w-4xl space-y-4 rounded-2xl border border-[#0071E3]/25 bg-[#0071E3]/[0.04] p-4 sm:p-5 dark:border-[#0A84FF]/30 dark:bg-[#0A84FF]/[0.06]">
+          <div className="w-full max-w-[92%] xl:max-w-5xl space-y-4 rounded-2xl border border-[#0071E3]/25 bg-[#0071E3]/[0.06] p-4 backdrop-blur-md sm:p-5 dark:border-[#0A84FF]/30 dark:bg-[#0A84FF]/[0.08]">
             {statusText && <div className="text-xs font-medium text-[#0071E3] dark:text-[#0A84FF]">{statusText}</div>}
             {streamAnalyses.map((res, idx) => (
               <div key={`stream-step-${idx}`} className="space-y-2">
@@ -516,13 +516,13 @@ export function CopilotTab({
                 ? "Ej: Compara la presión sistólica a las 12 semanas entre Placebo y Fármaco A…"
                 : "Habilita la IA en Equipo y gobernanza para consultar al asistente…"
             }
-            className="flex-1 rounded-full border border-transparent bg-[#F5F5F7] px-4 py-2.5 text-sm text-[#1D1D1F] placeholder:text-[#86868B] transition focus:border-[#0071E3] focus:bg-white focus:outline-none focus:ring-4 focus:ring-[#0071E3]/10 dark:border-white/[0.08] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:placeholder:text-[#6E6E73] dark:focus:border-[#0A84FF] dark:focus:ring-[#0A84FF]/15"
+            className="flex-1 rounded-xl border border-black/[0.08] bg-[#F5F5F7] px-4 py-2.5 text-sm text-[#1D1D1F] placeholder:text-[#86868B] transition focus:border-[#0071E3] focus:bg-white focus:outline-none focus:ring-4 focus:ring-[#0071E3]/10 dark:border-white/[0.08] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:placeholder:text-[#6E6E73] dark:focus:border-[#0A84FF] dark:focus:ring-[#0A84FF]/15"
             data-testid="copilot-input"
           />
           <button
             type="submit"
             disabled={streaming || !input.trim() || !aiAuthorized}
-            className="inline-flex items-center gap-1.5 rounded-full bg-[#0071E3] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#0077ED] disabled:opacity-50 dark:bg-[#0A84FF] dark:hover:bg-[#1E8EFF]"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0071E3] px-4 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#0077ED] disabled:opacity-50 dark:bg-[#0A84FF] dark:hover:bg-[#1E8EFF]"
             data-testid="copilot-send-btn"
           >
             <Send className="h-4 w-4" />

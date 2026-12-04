@@ -4,8 +4,10 @@ import {
   Check,
   Copy,
   Download,
+  FileText,
   Pin,
   PinOff,
+  RotateCcw,
   Save,
   Search,
   Trash2,
@@ -16,29 +18,33 @@ import { errMsg } from "../../lib/api.ts";
 import { useAuth } from "../../lib/AuthContext.tsx";
 import { copyMarkdownToClipboard } from "../../lib/clipboardExport.ts";
 import { deleteSavedAnalysis, updateSavedAnalysisMeta } from "../../lib/firestoreDb.ts";
-import { buildStudyManuscriptReport, downloadTextFile } from "../../lib/manuscriptExport.ts";
+import { buildStudyHtmlReport, buildStudyManuscriptReport, downloadTextFile } from "../../lib/manuscriptExport.ts";
 import type { AnalysisResult, Dataset, SavedAnalysis } from "../../lib/types.ts";
 import { cn, formatShortDate } from "../../lib/utils.ts";
 import { ResultView } from "../analysis/ResultView.tsx";
 
 interface SavedAnalysesTabProps {
   projectId: string;
+  studyName?: string;
   datasets: Dataset[];
   analyses: SavedAnalysis[];
   canEdit: boolean;
   onUpdated: (updated: SavedAnalysis) => void;
   onDeleted: (analysisId: string) => void;
   onAskCopilot: (prompt: string) => void;
+  onReloadAnalysis?: (analysis: SavedAnalysis) => void;
 }
 
 export function SavedAnalysesTab({
   projectId,
+  studyName,
   datasets,
   analyses,
   canEdit,
   onUpdated,
   onDeleted,
   onAskCopilot,
+  onReloadAnalysis,
 }: SavedAnalysesTabProps) {
   const { user } = useAuth();
   const [filterMode, setFilterMode] = useState<"all" | "pinned">("all");
@@ -142,7 +148,7 @@ export function SavedAnalysesTab({
 
   if (!analyses.length) {
     return (
-      <div className="apple-card flex flex-col items-center justify-center rounded-3xl border border-dashed border-black/[0.12] bg-white p-14 text-center dark:border-white/[0.12] dark:bg-[#141416]">
+      <div className="apple-card flex flex-col items-center justify-center rounded-3xl border border-dashed border-black/[0.12] p-14 text-center dark:border-white/[0.12]">
         <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0071E3]/10 text-[#0071E3] dark:bg-[#0A84FF]/15 dark:text-[#0A84FF]">
           <Archive className="h-6 w-6" />
         </span>
@@ -171,7 +177,7 @@ export function SavedAnalysesTab({
   return (
     <div className="space-y-5">
       {/* Toolbar */}
-      <div className="apple-card flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-black/[0.06] bg-white p-4 dark:border-white/[0.08] dark:bg-[#141416]">
+      <div className="apple-card flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-black/[0.06] p-4 dark:border-white/[0.08]">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="inline-flex rounded-xl bg-black/[0.045] p-1 dark:bg-white/[0.07]">
             <button
@@ -242,29 +248,49 @@ export function SavedAnalysesTab({
             )}
           </div>
           {filtered.length > 0 && (
-            <button
-              type="button"
-              data-testid="export-study-manuscript-btn"
-              onClick={() => {
-                const md = buildStudyManuscriptReport(filtered);
-                downloadTextFile(md, `informe_manuscrito_avicena_${new Date().toISOString().slice(0, 10)}.md`);
-                toast.success(`Informe compilado con ${filtered.length} análisis (.md).`);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-white px-3.5 py-1.5 text-xs font-medium text-[#1D1D1F] transition hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
-              title="Compilar todos los análisis visibles en un único documento listo para manuscrito"
-            >
-              <Download className="h-3.5 w-3.5 text-[#0071E3] dark:text-[#0A84FF]" />
-              Compilar informe ({filtered.length})
-            </button>
+            <>
+              <button
+                type="button"
+                data-testid="export-study-html-btn"
+                onClick={() => {
+                  const html = buildStudyHtmlReport(filtered, studyName);
+                  downloadTextFile(
+                    html,
+                    `informe_clinico_${new Date().toISOString().slice(0, 10)}.html`,
+                    "text/html;charset=utf-8"
+                  );
+                  toast.success(`Informe HTML listo para imprimir/PDF (${filtered.length} análisis).`);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-white px-3.5 py-1.5 text-xs font-medium text-[#1D1D1F] transition hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
+                title="Descargar informe HTML maquetado para imprimir o guardar como PDF"
+              >
+                <FileText className="h-3.5 w-3.5 text-[#0071E3] dark:text-[#0A84FF]" />
+                Informe HTML / PDF
+              </button>
+              <button
+                type="button"
+                data-testid="export-study-manuscript-btn"
+                onClick={() => {
+                  const md = buildStudyManuscriptReport(filtered, studyName);
+                  downloadTextFile(md, `informe_manuscrito_avicena_${new Date().toISOString().slice(0, 10)}.md`);
+                  toast.success(`Informe compilado con ${filtered.length} análisis (.md).`);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-white px-3.5 py-1.5 text-xs font-medium text-[#1D1D1F] transition hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
+                title="Compilar todos los análisis visibles en un único documento listo para manuscrito"
+              >
+                <Download className="h-3.5 w-3.5 text-[#0071E3] dark:text-[#0A84FF]" />
+                Compilar informe ({filtered.length})
+              </button>
+            </>
           )}
         </div>
       </div>
 
       {/* Master-detail */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <aside className="lg:col-span-4 space-y-2.5 max-h-[760px] overflow-y-auto pr-1">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[360px_minmax(0,1fr)] xl:grid-cols-[400px_minmax(0,1fr)]">
+        <aside className="max-h-[calc(100vh-15rem)] space-y-2.5 overflow-y-auto pr-1">
           {!filtered.length ? (
-            <div className="rounded-2xl border border-dashed border-black/[0.12] bg-white p-8 text-center text-xs text-[#6E6E73] dark:border-white/[0.12] dark:bg-[#141416] dark:text-[#98989D]">
+            <div className="apple-card rounded-2xl border border-dashed border-black/[0.12] p-8 text-center text-xs text-[#6E6E73] dark:border-white/[0.12] dark:text-[#98989D]">
               No hay análisis guardados que coincidan con el filtro actual.
             </div>
           ) : (
@@ -276,10 +302,10 @@ export function SavedAnalysesTab({
                   onClick={() => selectItem(item)}
                   data-testid={`saved-item-${item.id}`}
                   className={cn(
-                    "cursor-pointer rounded-2xl border p-4 transition-all",
+                    "cursor-pointer rounded-2xl border p-4 backdrop-blur-xl transition-all",
                     isSelected
-                      ? "border-[#0071E3] bg-[#0071E3]/[0.04] shadow-[0_2px_10px_rgba(0,113,227,0.08)] dark:border-[#0A84FF] dark:bg-[#0A84FF]/[0.08]"
-                      : "apple-card border-black/[0.06] bg-white hover:border-black/[0.12] dark:border-white/[0.08] dark:bg-[#141416] dark:hover:border-white/[0.15]"
+                      ? "border-[#0071E3] bg-[#0071E3]/[0.07] shadow-[0_2px_10px_rgba(0,113,227,0.08)] dark:border-[#0A84FF] dark:bg-[#0A84FF]/[0.12]"
+                      : "apple-card border-black/[0.06] hover:border-black/[0.14] dark:border-white/[0.08] dark:hover:border-white/[0.18]"
                   )}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -330,10 +356,10 @@ export function SavedAnalysesTab({
           )}
         </aside>
 
-        <section className="lg:col-span-8 space-y-5">
+        <section className="min-w-0 space-y-5">
           {active && activeResult && (
             <>
-              <div className="apple-card rounded-2xl border border-black/[0.06] bg-white p-5 space-y-4 dark:border-white/[0.08] dark:bg-[#141416]">
+              <div className="apple-card rounded-2xl border border-black/[0.06] p-5 space-y-4 dark:border-white/[0.08]">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="flex-1 min-w-[240px] space-y-2">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-[#6E6E73] dark:text-[#98989D]">
@@ -368,33 +394,46 @@ export function SavedAnalysesTab({
                     )}
                   </div>
 
-                  {canEdit && (
-                    <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onReloadAnalysis && (
                       <button
                         type="button"
-                        onClick={() => void handleTogglePin(active)}
-                        data-testid="toggle-pin-saved-btn"
-                        className={cn(
-                          "inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-medium transition-colors",
-                          active.is_pinned
-                            ? "border-amber-300/80 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
-                            : "border-black/[0.08] bg-white text-[#1D1D1F] hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
-                        )}
+                        onClick={() => onReloadAnalysis(active)}
+                        data-testid="reload-saved-analysis-btn"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[#0071E3]/35 bg-[#0071E3]/[0.08] px-3.5 py-2 text-xs font-medium text-[#0071E3] transition-colors hover:bg-[#0071E3]/15 dark:border-[#0A84FF]/40 dark:bg-[#0A84FF]/15 dark:text-[#0A84FF]"
                       >
-                        {active.is_pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
-                        {active.is_pinned ? "Favorito fijado" : "Fijar favorito"}
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Re-ejecutar en Bioestadística
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDelete(active)}
-                        data-testid="delete-saved-btn"
-                        className="inline-flex items-center gap-1.5 rounded-full border border-rose-200/80 bg-white px-3.5 py-2 text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50 dark:border-rose-500/30 dark:bg-[#1C1C1E] dark:text-rose-400 dark:hover:bg-rose-950/30"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Eliminar
-                      </button>
-                    </div>
-                  )}
+                    )}
+                    {canEdit && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleTogglePin(active)}
+                          data-testid="toggle-pin-saved-btn"
+                          className={cn(
+                            "inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-medium transition-colors",
+                            active.is_pinned
+                              ? "border-amber-300/80 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+                              : "border-black/[0.08] bg-white text-[#1D1D1F] hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
+                          )}
+                        >
+                          {active.is_pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+                          {active.is_pinned ? "Favorito fijado" : "Fijar favorito"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDelete(active)}
+                          data-testid="delete-saved-btn"
+                          className="inline-flex items-center gap-1.5 rounded-full border border-rose-200/80 bg-white px-3.5 py-2 text-xs font-medium text-rose-600 transition-colors hover:bg-rose-50 dark:border-rose-500/30 dark:bg-[#1C1C1E] dark:text-rose-400 dark:hover:bg-rose-950/30"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Eliminar
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 {canEdit ? (
@@ -442,7 +481,7 @@ export function SavedAnalysesTab({
               />
 
               {active.interpretation && (
-                <div className="apple-card rounded-2xl border border-black/[0.06] bg-white p-5 space-y-3 dark:border-white/[0.08] dark:bg-[#141416]">
+                <div className="apple-card rounded-2xl border border-black/[0.06] p-5 space-y-3 dark:border-white/[0.08]">
                   <div className="flex items-center justify-between gap-2">
                     <h4 className="font-heading text-sm font-semibold tracking-tight text-[#1D1D1F] dark:text-[#F5F5F7]">
                       Interpretación clínica guardada

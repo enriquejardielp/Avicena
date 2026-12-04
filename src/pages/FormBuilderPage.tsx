@@ -1,13 +1,15 @@
 import { useEffect, useState } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, CalendarClock, Plus, Save, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, CalendarClock, Copy, LayoutTemplate, Plus, Save, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import {
+  CLINICAL_FORM_TEMPLATES,
   computeCrfCalculatedValues,
   DEFAULT_VISIT_CHOICES,
   DEFAULT_VISIT_WINDOWS,
   evaluateCrfCrossChecks,
   isCrfFieldVisible,
   sanitizeFormField,
+  type ClinicalFormTemplate,
 } from "../../shared/crfLogic.ts";
 import { FieldInput } from "../components/forms/FieldInput.tsx";
 import { AppShell } from "../components/layout/AppShell.tsx";
@@ -86,6 +88,7 @@ export default function FormBuilderPage({ projectId, formId }: { projectId?: str
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [choicesDraft, setChoicesDraft] = useState("");
   const [previewValues, setPreviewValues] = useState<Record<string, unknown>>({});
+  const [showTemplates, setShowTemplates] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // Sync raw textarea draft when switching selected field (preserves trailing newlines while typing)
@@ -153,6 +156,70 @@ export default function FormBuilderPage({ projectId, formId }: { projectId?: str
     setFields(copy);
     setSelectedIdx(target);
     setChoicesDraft(copy[target]?.choices.join("\n") ?? "");
+  };
+
+  const duplicateField = (idx: number) => {
+    const source = fields[idx];
+    if (!source) return;
+    const usedNames = new Set(fields.map((f) => f.name));
+    let suffix = 2;
+    let candidate = `${source.name}_${suffix}`;
+    while (usedNames.has(candidate)) {
+      suffix++;
+      candidate = `${source.name}_${suffix}`;
+    }
+    const clone: FormField = {
+      ...source,
+      name: candidate,
+      label: `${source.label} (copia)`,
+      choices: [...source.choices],
+    };
+    const nextFields = [...fields.slice(0, idx + 1), clone, ...fields.slice(idx + 1)];
+    setFields(nextFields);
+    setSelectedIdx(idx + 1);
+    setChoicesDraft(clone.choices.join("\n"));
+    toast.success(`Campo «${source.label}» duplicado.`);
+  };
+
+  const applyTemplate = (tpl: ClinicalFormTemplate, mode: "replace" | "append") => {
+    const clonedFields = tpl.fields.map((f) => ({
+      ...f,
+      choices: [...f.choices],
+      ...(f.visible_when ? { visible_when: { ...f.visible_when } } : {}),
+      ...(f.calculated ? { calculated: { ...f.calculated } } : {}),
+      ...(f.cross_check ? { cross_check: { ...f.cross_check } } : {}),
+      ...(f.visit_windows ? { visit_windows: { ...f.visit_windows } } : {}),
+    }));
+
+    if (mode === "replace") {
+      if (!isEdit || name === "Nuevo cuaderno CRF") {
+        setName(tpl.name);
+      }
+      if (!description.trim()) {
+        setDescription(tpl.description);
+      }
+      setFields(clonedFields);
+      setSelectedIdx(0);
+      setChoicesDraft(clonedFields[0]?.choices.join("\n") ?? "");
+      toast.success(`Plantilla «${tpl.name}» aplicada (${clonedFields.length} campos).`);
+    } else {
+      const existingNames = new Set(fields.map((f) => f.name));
+      const deduped = clonedFields.map((f) => {
+        let candidate = f.name;
+        let i = 2;
+        while (existingNames.has(candidate)) {
+          candidate = `${f.name}_${i++}`;
+        }
+        existingNames.add(candidate);
+        return { ...f, name: candidate };
+      });
+      const startIdx = fields.length;
+      setFields((prev) => [...prev, ...deduped]);
+      setSelectedIdx(startIdx);
+      setChoicesDraft(deduped[0]?.choices.join("\n") ?? "");
+      toast.success(`${deduped.length} campos añadidos desde «${tpl.name}».`);
+    }
+    setShowTemplates(false);
   };
 
   const enableLongitudinalVisits = () => {
@@ -251,7 +318,7 @@ export default function FormBuilderPage({ projectId, formId }: { projectId?: str
 
   return (
     <AppShell>
-      <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 space-y-6">
+      <div className="w-full px-4 py-6 sm:px-6 lg:px-8 space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <Link
@@ -266,20 +333,86 @@ export default function FormBuilderPage({ projectId, formId }: { projectId?: str
             </h1>
           </div>
 
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void handleSave()}
-            data-testid="save-form-btn"
-            className="inline-flex items-center gap-2 rounded-full bg-[#0071E3] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#0077ED] disabled:opacity-60 dark:bg-[#0A84FF] dark:hover:bg-[#1E8EFF]"
-          >
-            <Save className="h-4 w-4" />
-            {saving ? "Guardando…" : "Guardar formulario"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => setShowTemplates((v) => !v)}
+              data-testid="toggle-crf-templates-btn"
+              className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-white/80 px-4 py-2 text-xs font-medium text-[#1D1D1F] transition-colors hover:bg-white dark:border-white/[0.12] dark:bg-white/[0.06] dark:text-[#F5F5F7] dark:hover:bg-white/[0.12]"
+            >
+              <LayoutTemplate className="h-3.5 w-3.5 text-[#0071E3] dark:text-[#0A84FF]" />
+              Plantillas clínicas
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleSave()}
+              data-testid="save-form-btn"
+              className="inline-flex items-center gap-2 rounded-full bg-[#0071E3] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#0077ED] disabled:opacity-60 dark:bg-[#0A84FF] dark:hover:bg-[#1E8EFF]"
+            >
+              <Save className="h-4 w-4" />
+              {saving ? "Guardando…" : "Guardar formulario"}
+            </button>
+          </div>
         </div>
 
+        {showTemplates && (
+          <div className="apple-card rounded-2xl border border-[#0071E3]/30 p-5 space-y-3 dark:border-[#0A84FF]/35">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="font-heading text-sm font-semibold text-[#1D1D1F] dark:text-white">
+                  Biblioteca de plantillas clínicas validadas
+                </h3>
+                <p className="text-xs text-[#6E6E73] dark:text-[#98989D]">
+                  Aplica un cuaderno completo con rangos, lógica condicional y cálculos automáticos, o añade sus campos al diseño actual.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTemplates(false)}
+                className="rounded-full p-1.5 text-[#86868B] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                aria-label="Cerrar plantillas"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
+              {CLINICAL_FORM_TEMPLATES.map((tpl) => (
+                <div
+                  key={tpl.id}
+                  className="flex flex-col justify-between rounded-xl border border-black/[0.07] bg-white/70 p-4 dark:border-white/[0.08] dark:bg-white/[0.04]"
+                >
+                  <div>
+                    <div className="font-heading text-xs font-semibold text-[#1D1D1F] dark:text-white">{tpl.name}</div>
+                    <div className="mt-1 text-[11px] text-[#0071E3] dark:text-[#0A84FF]">{tpl.subtitle}</div>
+                    <div className="mt-1.5 text-[11px] leading-relaxed text-[#6E6E73] dark:text-[#98989D]">
+                      {tpl.fields.length} campos · {tpl.description}
+                    </div>
+                  </div>
+                  <div className="mt-3 flex items-center gap-1.5 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => applyTemplate(tpl, "replace")}
+                      className="flex-1 rounded-lg bg-[#0071E3] px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-[#0077ED] dark:bg-[#0A84FF]"
+                    >
+                      Usar plantilla
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyTemplate(tpl, "append")}
+                      className="rounded-lg border border-black/[0.08] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#1D1D1F] hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#1C1C1E] dark:text-[#F5F5F7]"
+                    >
+                      + Añadir
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Metadata bar */}
-        <div className="apple-card grid grid-cols-1 gap-4 rounded-2xl border border-black/[0.06] bg-white p-5 sm:grid-cols-2 dark:border-white/[0.08] dark:bg-[#141416]">
+        <div className="apple-card grid grid-cols-1 gap-4 rounded-2xl border border-black/[0.06] p-5 sm:grid-cols-2 dark:border-white/[0.08]">
           <div>
             <label className="mb-1.5 block text-xs font-medium text-[#424245] dark:text-[#D1D1D6]">Título del CRF *</label>
             <input
@@ -306,7 +439,7 @@ export default function FormBuilderPage({ projectId, formId }: { projectId?: str
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           {/* Palette & Field Order */}
           <div className="lg:col-span-4 space-y-4">
-            <div className="apple-card rounded-2xl border border-black/[0.06] bg-white p-5 dark:border-white/[0.08] dark:bg-[#141416]">
+            <div className="apple-card rounded-2xl border border-black/[0.06] p-5 dark:border-white/[0.08]">
               <h3 className="font-heading text-sm font-semibold tracking-tight text-[#1D1D1F] dark:text-[#F5F5F7]">
                 Añadir campo clínico
               </h3>
@@ -335,7 +468,7 @@ export default function FormBuilderPage({ projectId, formId }: { projectId?: str
               </button>
             </div>
 
-            <div className="apple-card rounded-2xl border border-black/[0.06] bg-white p-5 dark:border-white/[0.08] dark:bg-[#141416]">
+            <div className="apple-card rounded-2xl border border-black/[0.06] p-5 dark:border-white/[0.08]">
               <h3 className="font-heading text-sm font-semibold tracking-tight text-[#1D1D1F] dark:text-[#F5F5F7]">
                 Estructura ({fields.length} variables)
               </h3>
@@ -347,8 +480,8 @@ export default function FormBuilderPage({ projectId, formId }: { projectId?: str
                     className={cn(
                       "flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs transition-all",
                       selectedIdx === idx
-                        ? "border-[#0071E3]/50 bg-[#0071E3]/[0.06] text-[#1D1D1F] dark:border-[#0A84FF]/60 dark:bg-[#0A84FF]/[0.12] dark:text-white"
-                        : "border-black/[0.05] bg-white text-[#424245] hover:bg-[#F5F5F7] dark:border-white/[0.06] dark:bg-[#141416] dark:text-[#D1D1D6] dark:hover:bg-white/[0.04]"
+                        ? "border-[#0071E3]/50 bg-[#0071E3]/[0.07] text-[#1D1D1F] dark:border-[#0A84FF]/60 dark:bg-[#0A84FF]/[0.14] dark:text-white"
+                        : "border-black/[0.06] bg-white/55 text-[#424245] hover:bg-white/85 dark:border-white/[0.07] dark:bg-white/[0.04] dark:text-[#D1D1D6] dark:hover:bg-white/[0.08]"
                     )}
                   >
                     <div className="min-w-0">
@@ -361,6 +494,15 @@ export default function FormBuilderPage({ projectId, formId }: { projectId?: str
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => duplicateField(idx)}
+                        className="rounded-lg p-1 text-[#6E6E73] transition hover:bg-black/[0.06] hover:text-[#0071E3] dark:text-[#98989D] dark:hover:bg-white/[0.08] dark:hover:text-[#0A84FF]"
+                        aria-label="Duplicar campo"
+                        title="Duplicar campo"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => moveField(idx, -1)}
@@ -395,7 +537,7 @@ export default function FormBuilderPage({ projectId, formId }: { projectId?: str
           {/* Field Property Editor */}
           <div className="lg:col-span-4">
             {activeField && (
-              <div className="apple-card rounded-2xl border border-black/[0.06] bg-white p-5 space-y-4 dark:border-white/[0.08] dark:bg-[#141416]">
+              <div className="apple-card rounded-2xl border border-black/[0.06] p-5 space-y-4 dark:border-white/[0.08]">
                 <h3 className="font-heading text-sm font-semibold tracking-tight text-[#1D1D1F] dark:text-[#F5F5F7]">
                   Propiedades de variable
                 </h3>
@@ -826,7 +968,7 @@ export default function FormBuilderPage({ projectId, formId }: { projectId?: str
 
           {/* Live Preview */}
           <div className="lg:col-span-4">
-            <div className="apple-card rounded-2xl border border-black/[0.06] bg-white p-5 space-y-4 dark:border-white/[0.08] dark:bg-[#141416]">
+            <div className="apple-card rounded-2xl border border-black/[0.06] p-5 space-y-4 dark:border-white/[0.08]">
               <div className="border-b border-black/[0.05] pb-3 dark:border-white/[0.06]">
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-[#0071E3] dark:text-[#0A84FF]">
                   Vista previa en vivo

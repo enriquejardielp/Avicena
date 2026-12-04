@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  areCrfValuesEqual,
   buildLongitudinalTimelines,
   cleanRecordInput,
+  CLINICAL_FORM_TEMPLATES,
+  computeCodebookSummary,
   computeCrfCalculatedValues,
   DEFAULT_VISIT_CHOICES,
   DEFAULT_VISIT_WINDOWS,
@@ -10,13 +13,18 @@ import {
   evaluateVisitWindow,
   isCrfFieldVisible,
   sanitizeFormField,
+  validateCrfFieldValue,
 } from "../shared/crfLogic.ts";
 import {
   buildCrfDataDictionaryCsv,
   buildManuscriptMarkdownPack,
+  buildRImportScript,
+  buildStudyHtmlReport,
   buildStudyManuscriptReport,
+  tableToLatex,
+  tableToMarkdown,
 } from "../src/lib/manuscriptExport.ts";
-import type { AnalysisResult, Form, FormField, RecordOut, SavedAnalysis } from "../src/lib/types.ts";
+import type { AnalysisResult, Dataset, Form, FormField, RecordOut, SavedAnalysis } from "../src/lib/types.ts";
 
 function makeField(overrides: Partial<FormField>): FormField {
   return {
@@ -220,6 +228,29 @@ describe("CRF Branching / Skip Logic, Calculated Fields & Cross-Field Edit Check
     assert.equal("cross_check" in clean, false);
     assert.deepEqual(clean.calculated, { kind: "bmi", leftVar: "peso", rightVar: "talla" });
   });
+
+  it("validates individual field ranges and compares edited values accurately", () => {
+    const pas = makeField({
+      name: "pas",
+      label: "PAS",
+      type: "number",
+      required: true,
+      min: 60,
+      max: 250,
+      unit: "mmHg",
+    });
+
+    assert.equal(validateCrfFieldValue(pas, "", { checkRequired: false }), null);
+    assert.match(validateCrfFieldValue(pas, "", { checkRequired: true }) ?? "", /obligatorio/);
+    assert.match(validateCrfFieldValue(pas, "50") ?? "", /mínimo clínico/);
+    assert.match(validateCrfFieldValue(pas, "260") ?? "", /máximo clínico/);
+    assert.equal(validateCrfFieldValue(pas, "125,5"), null);
+
+    assert.equal(areCrfValuesEqual(125.5, "125,5"), true);
+    assert.equal(areCrfValuesEqual(["A", "B"], "A, B"), true);
+    assert.equal(areCrfValuesEqual(null, ""), true);
+    assert.equal(areCrfValuesEqual(120, 125), false);
+  });
 });
 
 describe("Longitudinal Visit Windows & Timeline Assessment", () => {
@@ -276,7 +307,7 @@ describe("Longitudinal Visit Windows & Timeline Assessment", () => {
   });
 });
 
-describe("Manuscript Pack Export & REDCap-style Data Dictionary CSV", () => {
+describe("Manuscript Pack Export, Scientific Scripts & CRF Data Dictionary CSV", () => {
   it("exports Markdown manuscript pack with APA tables, citations, and reproducible Python script", () => {
     const result: AnalysisResult = {
       test: "t_test_ind",
@@ -389,3 +420,109 @@ describe("Manuscript Pack Export & REDCap-style Data Dictionary CSV", () => {
     assert.match(csv, /"> edad: Control"/);
   });
 });
+
+describe("Clinical Templates, Codebook Audit, LaTeX, R Script & HTML Report", () => {
+  it("provides validated clinical CRF templates with branching, calculated, and cross-check rules", () => {
+    assert.ok(CLINICAL_FORM_TEMPLATES.length >= 4);
+    const basal = CLINICAL_FORM_TEMPLATES.find((t) => t.id === "basal_antropo_vitales");
+    assert.ok(basal);
+    const imc = basal.fields.find((f) => f.name === "imc");
+    assert.equal(imc?.calculated?.kind, "bmi");
+    const pas = basal.fields.find((f) => f.name === "pas_mmhg");
+    assert.equal(pas?.cross_check?.otherField, "pad_mmhg");
+    for (const tpl of CLINICAL_FORM_TEMPLATES) {
+      for (const field of tpl.fields) {
+        const cleaned = sanitizeFormField(field);
+        assert.equal(cleaned.name, field.name);
+      }
+    }
+  });
+
+  it("computes codebook completeness, summary stats, and IQR outliers accurately", () => {
+    const vars = [
+      { name: "edad", label: "Edad", type: "numeric" as const, levels: [] },
+      { name: "sexo", label: "Sexo", type: "categorical" as const, levels: ["Mujer", "Hombre"] },
+      { name: "fecha_alta", label: "Alta", type: "date" as const, levels: [] },
+    ];
+    const rows = [
+      { edad: 40, sexo: "Mujer", fecha_alta: "2026-01-05" },
+      { edad: 42, sexo: "Hombre", fecha_alta: "2026-01-12" },
+      { edad: 44, sexo: "Mujer", fecha_alta: "" },
+      { edad: 45, sexo: "Mujer", fecha_alta: "2026-02-01" },
+      { edad: 120, sexo: null, fecha_alta: "2026-02-15" },
+      { edad: null, sexo: "Hombre", fecha_alta: "2026-03-01" },
+    ];
+    const summary = computeCodebookSummary(vars, rows);
+    assert.equal(summary.length, 3);
+    assert.equal(summary[0].validCount, 5);
+    assert.equal(summary[0].missingCount, 1);
+    assert.equal(summary[0].outlierCount, 1);
+    assert.match(summary[0].summaryText, /Media/);
+    assert.equal(summary[1].uniqueCount, 2);
+    assert.match(summary[1].summaryText, /Mujer: 3/);
+    assert.equal(summary[2].rangeText, "2026-01-05 → 2026-03-01");
+  });
+
+  it("exports LaTeX & Markdown tables, R factor-typed script, and print-ready HTML report", () => {
+    const tbl = {
+      title: "Tabla 1 · Riesgo & Control",
+      columns: ["Grupo", "n", "p"],
+      rows: [["Control_A", 25, "0.014"]],
+      note: "Criterio clínico 100%",
+    };
+    const latex = tableToLatex(tbl);
+    assert.match(latex, /\\begin\{table\}/);
+    assert.match(latex, /Control\\_A/);
+    assert.match(latex, /Riesgo \\& Control/);
+    assert.match(latex, /100\\%/);
+
+    const md = tableToMarkdown(tbl);
+    assert.match(md, /\| Grupo \| n \| p \|/);
+
+    const ds: Dataset = {
+      id: "ds_test",
+      project_id: "proj_1",
+      name: "Cohorte Cardio",
+      source: "upload",
+      form_id: null,
+      n_rows: 10,
+      created_at: "2026-01-01T00:00:00Z",
+      variables: [
+        { name: "pas", label: "Presión sistólica", type: "numeric", levels: [] },
+        { name: "estadio", label: "Estadio clínico", type: "ordinal", levels: ["I", "II", "III"] },
+        { name: "fecha_inicio", label: "Inicio", type: "date", levels: [] },
+      ],
+    };
+    const rScript = buildRImportScript(ds, "cardio.csv");
+    assert.match(rScript, /read\.csv\("cardio\.csv"/);
+    assert.match(rScript, /ordered = TRUE/);
+    assert.match(rScript, /as\.Date/);
+
+    const saved: SavedAnalysis = {
+      id: "an_html",
+      project_id: "proj_1",
+      dataset_id: "ds_test",
+      dataset_name: "Cohorte Cardio",
+      test: "ttest",
+      title: "Comparación <PAS>",
+      summary: "t = 2.41, p = 0.019",
+      params: {},
+      tables: [tbl],
+      charts: [],
+      source: "manual",
+      is_pinned: false,
+      note: "Revisado",
+      interpretation: "Diferencia clínica relevante",
+      created_by: "uid_1",
+      created_by_name: "Dra. Ruiz",
+      created_at: "2026-05-01T12:00:00Z",
+      updated_at: "2026-05-01T12:00:00Z",
+    };
+    const html = buildStudyHtmlReport([saved], "Estudio Cardio");
+    assert.match(html, /<!doctype html>/i);
+    assert.match(html, /Estudio Cardio/);
+    assert.match(html, /Comparación &lt;PAS&gt;/);
+    assert.match(html, /Tabla 1 · Riesgo &amp; Control/);
+  });
+});
+

@@ -672,7 +672,7 @@ export function VaultConsentTab({
       {/* Controlled Re-identification Modal */}
       {reidTarget && canAccessVault && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md">
-          <div className="w-full max-w-lg overflow-hidden rounded-3xl border border-black/[0.08] bg-white shadow-2xl dark:border-white/[0.1] dark:bg-[#141416]">
+          <div className="w-full max-w-lg overflow-hidden rounded-3xl border border-white/60 bg-white/82 shadow-2xl backdrop-blur-2xl backdrop-saturate-150 dark:border-white/[0.12] dark:bg-[#14161D]/82">
             <div className="flex items-center justify-between border-b border-black/[0.06] px-6 py-4 dark:border-white/[0.08]">
               <div className="flex items-center gap-2">
                 <ShieldAlert className="h-4 w-4 text-amber-600 dark:text-amber-400" />
@@ -794,7 +794,7 @@ export function VaultConsentTab({
       {/* Consent Status Update Modal */}
       {withdrawTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md">
-          <div className="w-full max-w-md overflow-hidden rounded-3xl border border-black/[0.08] bg-white shadow-2xl dark:border-white/[0.1] dark:bg-[#141416]">
+          <div className="w-full max-w-md overflow-hidden rounded-3xl border border-white/60 bg-white/82 shadow-2xl backdrop-blur-2xl backdrop-saturate-150 dark:border-white/[0.12] dark:bg-[#14161D]/82">
             <div className="flex items-center justify-between border-b border-black/[0.06] px-6 py-4 dark:border-white/[0.08]">
               <h3 className="font-heading text-sm font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
                 Cambiar estado a «{CONSENT_STATUS_LABEL[withdrawTarget.nextStatus]}»

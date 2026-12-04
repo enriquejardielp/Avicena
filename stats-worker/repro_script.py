@@ -162,6 +162,32 @@ print("ADF p:", adfuller(y)[1])
 fit = ARIMA(y, order=(params.get("p", 1), params.get("d", 1), params.get("q", 1))).fit()
 print(fit.summary())
 print(fit.get_forecast(steps=int(params.get("forecast_steps", 6))).summary_frame())""",
+        "bland_altman": """# Acuerdo de Bland-Altman: sesgo medio, límites de acuerdo ±1.96 DE y sesgo proporcional
+sub = df[[params["var1"], params["var2"]]].apply(pd.to_numeric, errors="coerce").dropna()
+avgs = 0.5 * (sub.iloc[:, 0] + sub.iloc[:, 1])
+diffs = sub.iloc[:, 0] - sub.iloc[:, 1]
+bias, sd_d = diffs.mean(), diffs.std(ddof=1)
+print(f"Bias={bias:.3f}, LoA=[{bias - 1.96*sd_d:.3f}, {bias + 1.96*sd_d:.3f}]")
+print("Proportional bias:", stats.linregress(avgs, diffs))""",
+        "ancova": """# ANCOVA: comparación ajustada por covariables (Sumas de Cuadrados Tipo III)
+import statsmodels.api as sm
+from statsmodels.formula.api import ols
+from statsmodels.stats.anova import anova_lm
+covs = " + ".join(params["covariates"])
+model = ols(f"{params['outcome']} ~ C({params['group']}) + {covs}", data=df).fit()
+print(anova_lm(model, typ=3))""",
+        "pca": """# Análisis de Componentes Principales (PCA): autovalores, varianza explicada y cargas
+sub = df[params["vars"]].apply(pd.to_numeric, errors="coerce").dropna()
+Z = (sub - sub.mean()) / sub.std(ddof=1) if params.get("scale", True) else (sub - sub.mean())
+eigvals, eigvecs = np.linalg.eigh(np.corrcoef(Z, rowvar=False))
+idx = np.argsort(eigvals)[::-1]
+print("Eigenvalues:", eigvals[idx], "Var %:", 100 * eigvals[idx] / eigvals.sum())""",
+        "ordinal_logreg": """# Regresión logística ordinal (Odds Proporcionales)
+from statsmodels.miscmodels.ordinal_model import OrderedModel
+sub = df[[params["outcome"], *params["predictors"]]].dropna()
+X = pd.get_dummies(sub[params["predictors"]], drop_first=True, dtype=float)
+res = OrderedModel(sub[params["outcome"]].astype("category").cat.codes, X, distr="logit").fit(method="bfgs", disp=False)
+print(res.summary(), "Proportional OR:", np.exp(res.params[:X.shape[1]]))""",
     }
 
     body = snippets.get(test, f"# Prueba '{test}' ejecutada con especificación verificada.")

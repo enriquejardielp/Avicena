@@ -410,10 +410,67 @@ export function assessTestAssumptions(input: {
         severity: "warning",
         title: "Desenlace ordinal en regresión lineal",
         reasons: [
-          `«${outcome}» está tipificada como ordinal. La regresión lineal OLS asume desenlace continuo e intervalos equidistantes; considera contraste no paramétrico (Kruskal-Wallis / Spearman) o dicotomización clínica con regresión logística.`,
+          `«${outcome}» está tipificada como ordinal. La regresión lineal OLS asume desenlace continuo e intervalos equidistantes; usa Regresión logística ordinal (odds proporcionales) para desenlaces ordinales.`,
         ],
+        recommendedTest: "ordinal_logreg",
+        recommendedActionLabel: "Cambiar a Regresión ordinal",
       };
     }
+  }
+
+  if (test === "bland_altman" && outcome && secondVar) {
+    if (outcome === secondVar) {
+      return {
+        severity: "warning",
+        title: "Selecciona dos mediciones diferentes",
+        reasons: ["Las dos columnas elegidas para Bland-Altman son idénticas; todas las diferencias serán 0."],
+      };
+    }
+    const v1 = varByName.get(outcome);
+    const v2 = varByName.get(secondVar);
+    if (v1 && v2) {
+      const diffs: number[] = [];
+      for (const r of rows) {
+        const a = toNumericOrOrdinal(r[v1.name], v1.levels, v1.type === "ordinal");
+        const b = toNumericOrOrdinal(r[v2.name], v2.levels, v2.type === "ordinal");
+        if (a !== null && b !== null) diffs.push(a - b);
+      }
+      if (diffs.length >= 3) {
+        const sw = shapiroWilkPValue(diffs);
+        if (Number.isFinite(sw) && sw < 0.05) {
+          return {
+            severity: "warning",
+            title: "Diferencias pareadas no normales en Bland-Altman",
+            reasons: [
+              `Las diferencias (${v1.name} − ${v2.name}) muestran desvío de normalidad (Shapiro-Wilk p = ${fmtP(sw)}). Los límites de acuerdo ±1.96·DE podrían no cubrir exactamente el 95%.`,
+            ],
+          };
+        }
+        return {
+          severity: "ok",
+          title: "Diferencias compatibles con límites de acuerdo paramétricos",
+          reasons: [`Shapiro-Wilk de diferencias (${v1.name} − ${v2.name}) p = ${fmtP(sw)} (≥ 0.05).`],
+        };
+      }
+    }
+  }
+
+  if (test === "ancova" && outcome && groupVar && multiVars.length >= 1) {
+    const outVar = varByName.get(outcome);
+    if (outVar?.type === "ordinal") {
+      return {
+        severity: "warning",
+        title: "Desenlace ordinal en ANCOVA",
+        reasons: [`«${outcome}» es ordinal; el ANCOVA paramétrico asume variable dependiente continua y homocedasticidad.`],
+      };
+    }
+    return {
+      severity: "info",
+      title: "Verificación automática de homogeneidad de pendientes",
+      reasons: [
+        `Se ajustará «${outcome}» por ${multiVars.length} covariable(s) y se comprobará automáticamente la interacción Grupo × Covariable.`,
+      ],
+    };
   }
 
   if (test === "rm_anova" && multiVars.length >= 3) {

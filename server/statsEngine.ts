@@ -3,12 +3,16 @@ import type { AnalysisResult, Cell, ResultChart, ResultTable, TestName, Variable
 import {
   holmAdjust,
   kendallTauB,
+  runAncova,
+  runBlandAltman,
   runIcc,
   runIncidencePrevalence,
   runMissingAnalysis,
   runMultipleTesting,
   runNegBinReg,
+  runOrdinalLogReg,
   runOutlierDetection,
+  runPca,
   runRmAnova,
   runSampleSizeAdv,
   runTsArima,
@@ -3364,14 +3368,18 @@ export const TEST_DOCS = `- descriptives: {"vars": [numéricas u ordinales / cat
 - chi2: {"row": categórica/ordinal, "col": categórica/ordinal} (incluye OR si 2x2)
 - mcnemar (medidas binarias pareadas): {"var1": binaria, "var2": binaria}
 - epidemiology_2x2 (RR, OR, RAR, RRR, NNT/NNH): {"exposure": binaria, "outcome": binaria}
-- incidence_prevalence (prevalencia/incidencia acumulada con IC 95% Wilson y tasa por persona-tiempo): {"event": binaria, "time": numérica opcional, "group": categórica opcional}
+- incidence_prevalence (prevalencia/incidencia acumulada con IC 95% Wilson y tasa por persona-tiempo): {"outcome": binaria, "time": numérica opcional, "group": categórica opcional}
 - kappa_agreement (concordancia κ de Cohen): {"var1": categórica/ordinal, "var2": categórica/ordinal}
 - icc (Coeficiente de Correlación Intraclase para ≥2 evaluadores/medidas numéricas): {"vars": [m1, m2, ...], "icc_type": "ICC2_1"|"ICC3_1"|"ICC2_k"}
+- bland_altman (Acuerdo cuantitativo, sesgo y límites de acuerdo ±1.96 DE): {"var1": numérica, "var2": numérica}
+- ancova (ANCOVA: comparación de grupos ajustada por covariables + medias marginales): {"outcome": numérica, "group": categórica, "covariates": [..]}
+- pca (Componentes Principales: KMO, Bartlett, Scree, cargas y proyección CP1–CP2): {"vars": [..], "scale": true|false, "group": opcional}
 - diagnostic_test (Sensibilidad, Especificidad, VPP, VPN, LR+ / LR− con IC 95%): {"test_var": binaria, "gold_standard": binaria}
 - roc_auc (Curva ROC, AUC y corte óptimo Youden): {"marker": numérica u ordinal, "outcome": binaria}
 - correlation: {"vars": [numéricas u ordinales], "method": "pearson"|"spearman"|"kendall"}
 - linreg (diagnóstico de residuos + CV 5-fold): {"outcome": numérica, "predictors": [..]}
 - logreg (calibración Hosmer-Lemeshow, Brier, CV 5-fold): {"outcome": binaria, "predictors": [..]}
+- ordinal_logreg (regresión logística ordinal / odds proporcionales): {"outcome": ordinal_≥3_niveles, "predictors": [..]}
 - poisson_reg (conteos/tasas IRR + chequeo sobredispersión): {"outcome": numérica_conteo, "predictors": [..]}
 - negbin_reg (conteos sobredispersos IRR + θ): {"outcome": numérica_conteo, "predictors": [..]}
 - kaplan_meier (con IC 95% Greenwood log-log): {"time": numérica, "event": 0/1, "group": categórica opcional}
@@ -3501,6 +3509,18 @@ export function runStatTest(
       break;
     case "ts_arima":
       res = runTsArima(rows, params);
+      break;
+    case "bland_altman":
+      res = runBlandAltman(rows, params, varMap);
+      break;
+    case "ancova":
+      res = runAncova(rows, params, varMap);
+      break;
+    case "pca":
+      res = runPca(rows, params, varMap);
+      break;
+    case "ordinal_logreg":
+      res = runOrdinalLogReg(rows, params, varMap);
       break;
     default:
       throw new StatsError(`Prueba desconocida: ${String(test)}`);

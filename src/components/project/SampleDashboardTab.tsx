@@ -149,7 +149,7 @@ function CategoricalDonutCard({
   const boxRef = useRef<HTMLDivElement | null>(null);
 
   return (
-    <article className="flex flex-col rounded-2xl border border-black/[0.06] bg-white p-5 dark:border-white/[0.08] dark:bg-[#141416]">
+    <article className="apple-card flex flex-col rounded-2xl border border-black/[0.06] p-5 dark:border-white/[0.08]">
       <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <h4 className="truncate font-heading text-sm font-semibold text-[#1D1D1F] dark:text-white">
@@ -350,7 +350,7 @@ function NumericHistogramCard({
   const boxRef = useRef<HTMLDivElement | null>(null);
 
   return (
-    <article className="rounded-2xl border border-black/[0.06] bg-white p-5 dark:border-white/[0.08] dark:bg-[#141416]">
+    <article className="apple-card rounded-2xl border border-black/[0.06] p-5 dark:border-white/[0.08]">
       <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
         <div>
           <h4 className="font-heading text-sm font-semibold text-[#1D1D1F] dark:text-white">
@@ -588,7 +588,7 @@ export function SampleDashboardTab({
 
   if (!activeDs) {
     return (
-      <div className="apple-card rounded-3xl border border-dashed border-black/[0.12] bg-white p-14 text-center dark:border-white/[0.12] dark:bg-[#141416]">
+      <div className="apple-card rounded-3xl border border-dashed border-black/[0.12] p-14 text-center dark:border-white/[0.12]">
         <h3 className="font-heading text-base font-semibold text-[#1D1D1F] dark:text-white">
           Panel automático de descripción de la muestra
         </h3>
@@ -604,7 +604,7 @@ export function SampleDashboardTab({
   return (
     <div className="space-y-6" data-testid="sample-dashboard-tab">
       {/* PowerBI Slicers & Live Sync Bar */}
-      <div className="apple-card flex flex-col gap-3 rounded-2xl border border-black/[0.06] bg-white p-4 dark:border-white/[0.08] dark:bg-[#141416]">
+      <div className="apple-card flex flex-col gap-3 rounded-2xl border border-black/[0.06] p-4 dark:border-white/[0.08]">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
             <select
@@ -710,7 +710,7 @@ export function SampleDashboardTab({
       </div>
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 divide-y divide-black/[0.06] overflow-hidden rounded-2xl border border-black/[0.06] bg-white sm:grid-cols-4 sm:divide-x sm:divide-y-0 dark:divide-white/[0.07] dark:border-white/[0.08] dark:bg-[#141416]">
+      <div className="apple-card grid grid-cols-2 divide-y divide-black/[0.06] overflow-hidden rounded-2xl border border-black/[0.06] sm:grid-cols-4 sm:divide-x sm:divide-y-0 dark:divide-white/[0.07] dark:border-white/[0.08]">
         <div className="p-5">
           <p className="text-xs font-medium text-[#6E6E73] dark:text-[#98989D]">Tamaño muestral (N)</p>
           <p className="mt-1.5 font-heading text-2xl font-semibold tabular-nums text-[#1D1D1F] dark:text-white">
@@ -774,7 +774,7 @@ export function SampleDashboardTab({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
             {categoricalSummaries.map((summary) => (
               <CategoricalDonutCard
                 key={summary.varName}
@@ -799,14 +799,14 @@ export function SampleDashboardTab({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3">
             {numericSummaries.map((summary) => (
               <NumericHistogramCard key={summary.varName} summary={summary} />
             ))}
           </div>
 
           {numVars.length > 0 && catVars.length > 0 && groupBoxData.length > 0 && (
-            <article className="rounded-2xl border border-black/[0.06] bg-white p-5 dark:border-white/[0.08] dark:bg-[#141416]">
+            <article className="apple-card rounded-2xl border border-black/[0.06] p-5 dark:border-white/[0.08]">
               <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h4 className="font-heading text-sm font-semibold text-[#1D1D1F] dark:text-white">
@@ -940,7 +940,7 @@ export function SampleDashboardTab({
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             {/* Correlation Matrix Heatmap */}
-            <article className="lg:col-span-6 rounded-2xl border border-black/[0.06] bg-white p-5 dark:border-white/[0.08] dark:bg-[#141416]">
+            <article className="apple-card lg:col-span-6 rounded-2xl border border-black/[0.06] p-5 dark:border-white/[0.08]">
               <div className="mb-3 flex items-center justify-between gap-2">
                 <div>
                   <h4 className="font-heading text-sm font-semibold text-[#1D1D1F] dark:text-white">
@@ -1060,7 +1060,7 @@ export function SampleDashboardTab({
             </article>
 
             {/* Interactive Scatter Plot */}
-            <article className="lg:col-span-6 rounded-2xl border border-black/[0.06] bg-white p-5 dark:border-white/[0.08] dark:bg-[#141416]">
+            <article className="apple-card lg:col-span-6 rounded-2xl border border-black/[0.06] p-5 dark:border-white/[0.08]">
               <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <h4 className="font-heading text-sm font-semibold text-[#1D1D1F] dark:text-white">
@@ -1208,7 +1208,7 @@ export function SampleDashboardTab({
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <article
           className={cn(
-            "rounded-2xl border border-black/[0.06] bg-white p-5 dark:border-white/[0.08] dark:bg-[#141416]",
+            "apple-card rounded-2xl border border-black/[0.06] p-5 dark:border-white/[0.08]",
             recruitment ? "lg:col-span-6" : "lg:col-span-12"
           )}
         >
@@ -1251,7 +1251,7 @@ export function SampleDashboardTab({
         </article>
 
         {recruitment && (
-          <article className="lg:col-span-6 rounded-2xl border border-black/[0.06] bg-white p-5 dark:border-white/[0.08] dark:bg-[#141416]">
+          <article className="apple-card lg:col-span-6 rounded-2xl border border-black/[0.06] p-5 dark:border-white/[0.08]">
             <div className="mb-3 flex items-start justify-between gap-2">
               <div>
                 <h4 className="font-heading text-sm font-semibold text-[#1D1D1F] dark:text-white">

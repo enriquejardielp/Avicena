@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock,
+  Compass,
   Filter,
   GitCompare,
   Info,
@@ -76,7 +77,7 @@ const CATEGORIES: CategoryMeta[] = [
   { id: "grupos", label: "3. Comparación de grupos", shortLabel: "Grupos", icon: GitCompare },
   { id: "tablas_riesgo", label: "4. Riesgo, Incidencia y Acuerdo", shortLabel: "Riesgo / ICC", icon: Activity },
   { id: "diagnostico", label: "5. Diagnóstico y Curvas ROC", shortLabel: "Diagnóstico", icon: Stethoscope },
-  { id: "modelos", label: "6. Correlación y Regresiones", shortLabel: "Regresiones", icon: TrendingUp },
+  { id: "modelos", label: "6. Correlación, Modelos y PCA", shortLabel: "Modelos / PCA", icon: TrendingUp },
   { id: "supervivencia", label: "7. Supervivencia y Cox", shortLabel: "Supervivencia", icon: Clock },
   { id: "avanzado", label: "8. Muestreo, Multiplicidad y Series", shortLabel: "Muestreo / TS", icon: Calculator },
 ];
@@ -175,6 +176,14 @@ const TESTS: TestMeta[] = [
     whenToUse: "Alternativa no paramétrica/ordinal para ≥3 momentos longitudinales.",
     keywords: "friedman kendall medidas repetidas longitudinal 3 momentos ordinal",
   },
+  {
+    id: "ancova",
+    label: "ANCOVA (ajuste por covariables)",
+    category: "grupos",
+    desc: "Comparación entre grupos ajustada por confusores, medias marginales y η² parcial",
+    whenToUse: "Comparar una variable continua entre grupos controlando valores basales o edad.",
+    keywords: "ancova covarianza ajuste confusores medias marginales emmeans pendientes",
+  },
 
   // 4. Tablas, Riesgo, Incidencia y Acuerdo
   {
@@ -224,6 +233,14 @@ const TESTS: TestMeta[] = [
     desc: "Fiabilidad cuantitativa ICC(2,1), ICC(3,1) o ICC(2,k) entre ≥2 mediciones",
     whenToUse: "Evaluar acuerdo continuo entre evaluadores o instrumentos repetidos.",
     keywords: "icc intraclase fiabilidad reproducibilidad acuerdo continuo evaluadores",
+  },
+  {
+    id: "bland_altman",
+    label: "Acuerdo de Bland-Altman",
+    category: "tablas_riesgo",
+    desc: "Sesgo sistemático, límites de acuerdo ±1.96 DE (IC 95%) y sesgo proporcional",
+    whenToUse: "Validar concordancia clínica entre dos dispositivos o métodos continuos de medida.",
+    keywords: "bland altman acuerdo sesgo limites loa concordancia metodos medicion",
   },
 
   // 5. Diagnóstico y Curvas ROC
@@ -284,6 +301,22 @@ const TESTS: TestMeta[] = [
     desc: "Modelado de conteos con sobredispersión (parámetro θ e IRR ajustados)",
     whenToUse: "Cuando la varianza del conteo supera claramente a la media (φ > 1.5).",
     keywords: "binomial negativa negbin sobredispersión conteo irr theta",
+  },
+  {
+    id: "ordinal_logreg",
+    label: "Regresión logística ordinal",
+    category: "modelos",
+    desc: "Odds Ratios proporcionales acumulados para escalas clínicas ordenadas (≥3 niveles)",
+    whenToUse: "Predecir desenlaces ordinales (ej. leve/moderado/grave, mRS, estadio) con covariables.",
+    keywords: "regresion ordinal logistica proporcional odds escala mrs estadio severidad",
+  },
+  {
+    id: "pca",
+    label: "Componentes Principales (PCA)",
+    category: "modelos",
+    desc: "KMO, Bartlett, autovalores, gráfico Scree, cargas y proyección CP1–CP2",
+    whenToUse: "Reducir dimensionalidad de múltiples variables cuantitativas correlacionadas.",
+    keywords: "pca componentes principales dimensionalidad kmo bartlett scree cargas",
   },
 
   // 7. Supervivencia
@@ -347,7 +380,259 @@ interface AnalysisTabProps {
   onAskCopilot: (prompt: string) => void;
   onAnalysisSaved?: (saved: SavedAnalysis) => void;
   onAnalysisUpdated?: (updated: SavedAnalysis) => void;
+  reloadedAnalysis?: SavedAnalysis | null;
+  onConsumeReloadedAnalysis?: () => void;
 }
+
+type WizardGoal =
+  | "compare_2"
+  | "compare_3"
+  | "repeated"
+  | "association"
+  | "diagnostic"
+  | "regression"
+  | "survival"
+  | "quality";
+
+interface WizardOption {
+  id: string;
+  label: string;
+  hint: string;
+  testId: TestName;
+  rationale: string;
+}
+
+const WIZARD_OPTIONS: Record<WizardGoal, { label: string; options: WizardOption[] }> = {
+  compare_2: {
+    label: "Comparar 2 grupos independientes",
+    options: [
+      {
+        id: "c2_norm",
+        label: "Variable numérica normal",
+        hint: "Compara medias entre dos brazos (ej. tratamiento vs control).",
+        testId: "ttest",
+        rationale: "La prueba t de Student / Welch estima diferencia de medias, IC 95% y d de Cohen con contraste de Levene.",
+      },
+      {
+        id: "c2_nonnorm",
+        label: "Variable ordinal o asimétrica (no normal)",
+        hint: "Escalas clínicas, estancias hospitalarias o datos muy sesgados.",
+        testId: "mannwhitney",
+        rationale: "La U de Mann-Whitney compara rangos y medianas sin requerir distribución normal.",
+      },
+      {
+        id: "c2_cat",
+        label: "Proporciones o desenlace binario (2×2)",
+        hint: "Eventos clínicos, curación o complicaciones entre expuestos y no expuestos.",
+        testId: "epidemiology_2x2",
+        rationale: "Calcula RR, OR, RAR, NNT/NNH e intervalos de confianza en tablas 2×2 clínicas.",
+      },
+      {
+        id: "c2_table1",
+        label: "Múltiples variables basales a la vez (Tabla 1)",
+        hint: "Describir toda la cohorte basal estratificada por grupo.",
+        testId: "table1",
+        rationale: "Genera automáticamente la Tabla 1 biomédica seleccionando pruebas paramétricas/no paramétricas por fila.",
+      },
+    ],
+  },
+  compare_3: {
+    label: "Comparar 3 o más grupos",
+    options: [
+      {
+        id: "c3_unadj",
+        label: "Comparación directa entre ≥3 grupos",
+        hint: "Incluye comparaciones múltiples post-hoc (Tukey / Holm).",
+        testId: "anova",
+        rationale: "ANOVA de 1 vía (con Tukey HSD) o Kruskal-Wallis con post-hoc de Holm si no se cumple normalidad.",
+      },
+      {
+        id: "c3_ancova",
+        label: "Comparación ajustada por covariables (confusores)",
+        hint: "Controla edad, valor basal u otras covariables continuas.",
+        testId: "ancova",
+        rationale: "ANCOVA calcula medias marginales ajustadas por confusores y tamaño del efecto η² parcial.",
+      },
+      {
+        id: "c3_cat",
+        label: "Tabla cruzada entre variables categóricas",
+        hint: "Tablas R×C con estadístico χ² de Pearson y V de Cramér.",
+        testId: "chi2",
+        rationale: "Evalúa asociación e independencia en tablas de contingencia de cualquier dimensión.",
+      },
+    ],
+  },
+  repeated: {
+    label: "Medidas repetidas / mismo paciente",
+    options: [
+      {
+        id: "rep_2_num",
+        label: "2 tiempos (antes vs después) · numérica",
+        hint: "Valoración basal frente a seguimiento en los mismos sujetos.",
+        testId: "paired_ttest",
+        rationale: "Ejecuta t pareada y test de rangos con signo de Wilcoxon según normalidad de las diferencias.",
+      },
+      {
+        id: "rep_2_bin",
+        label: "2 tiempos (antes vs después) · binaria",
+        hint: "Cambio dicotómico emparejado (ej. positivo/negativo).",
+        testId: "mcnemar",
+        rationale: "La prueba de McNemar contrasta la simetría de discordancias en pares binarios.",
+      },
+      {
+        id: "rep_3_param",
+        label: "≥3 tiempos · continua paramétrica",
+        hint: "Evolución longitudinal con corrección de esfericidad.",
+        testId: "rm_anova",
+        rationale: "ANOVA de medidas repetidas con corrección de Greenhouse-Geisser y comparaciones post-hoc de Holm.",
+      },
+      {
+        id: "rep_3_np",
+        label: "≥3 tiempos · ordinal o no paramétrica",
+        hint: "Puntuaciones seriadas o escalas sin normalidad.",
+        testId: "friedman",
+        rationale: "ANOVA de Friedman con W de Kendall y pares de Wilcoxon-Holm.",
+      },
+    ],
+  },
+  association: {
+    label: "Correlación y acuerdo entre métodos",
+    options: [
+      {
+        id: "assoc_corr",
+        label: "Correlación bivariada o matriz",
+        hint: "Pearson (r), Spearman (ρ) o Kendall (τ-b).",
+        testId: "correlation",
+        rationale: "Genera matriz de coeficientes, significación bilateral y mapa de calor clínico.",
+      },
+      {
+        id: "assoc_ba",
+        label: "Acuerdo entre 2 métodos numéricos (sesgo)",
+        hint: "Comparar nuevo dispositivo frente al método estándar.",
+        testId: "bland_altman",
+        rationale: "Análisis de Bland-Altman con sesgo medio, límites de acuerdo ±1.96 DE e IC 95%.",
+      },
+      {
+        id: "assoc_icc",
+        label: "Fiabilidad cuantitativa (ICC)",
+        hint: "Reproducibilidad intra o interobservador en mediciones continuas.",
+        testId: "icc",
+        rationale: "Coeficiente de Correlación Intraclase ICC(2,1), ICC(3,1) o ICC(2,k) con IC 95%.",
+      },
+      {
+        id: "assoc_kappa",
+        label: "Concordancia diagnóstica categórica",
+        hint: "Acuerdo más allá del azar entre dos evaluadores.",
+        testId: "kappa_agreement",
+        rationale: "Calcula κ de Cohen con interpretación estándar de Landis & Koch.",
+      },
+    ],
+  },
+  diagnostic: {
+    label: "Pruebas diagnósticas y biomarcadores",
+    options: [
+      {
+        id: "diag_2x2",
+        label: "Test binario vs estándar de oro",
+        hint: "Sensibilidad, especificidad, valores predictivos y razones de verosimilitud.",
+        testId: "diagnostic_test",
+        rationale: "Estima rendimiento diagnóstico completo con IC 95% exactos y Diagnostic Odds Ratio.",
+      },
+      {
+        id: "diag_roc",
+        label: "Marcador continuo vs evento (Curva ROC)",
+        hint: "Capacidad discriminativa (AUC) y punto de corte óptimo.",
+        testId: "roc_auc",
+        rationale: "Traza la curva ROC, calcula AUC (Hanley-McNeil) y punto de corte óptimo por índice de Youden.",
+      },
+    ],
+  },
+  regression: {
+    label: "Modelos multivariables y predicción",
+    options: [
+      {
+        id: "reg_lin",
+        label: "Desenlace numérico continuo",
+        hint: "Regresión lineal múltiple con diagnóstico de colinealidad y residuos.",
+        testId: "linreg",
+        rationale: "OLS multivariable con coeficientes β, FIV, Breusch-Pagan, Durbin-Watson y validación cruzada.",
+      },
+      {
+        id: "reg_log",
+        label: "Desenlace binario (0/1)",
+        hint: "Estimar Odds Ratios ajustados por múltiples covariables.",
+        testId: "logreg",
+        rationale: "Regresión logística binaria con OR ajustados, pseudo-R² Nagelkerke, Brier y Hosmer-Lemeshow.",
+      },
+      {
+        id: "reg_ord",
+        label: "Desenlace ordinal (≥3 niveles ordenados)",
+        hint: "Severidad clínica, estadios o escalas funcionales.",
+        testId: "ordinal_logreg",
+        rationale: "Regresión logística ordinal de Odds Proporcionales acumulados.",
+      },
+      {
+        id: "reg_count",
+        label: "Conteo de eventos / ingresos",
+        hint: "Tasas de incidencia ajustadas (Poisson o Binomial Negativa).",
+        testId: "poisson_reg",
+        rationale: "Modela tasas de incidencia (IRR) comprobando automáticamente sobredispersión.",
+      },
+    ],
+  },
+  survival: {
+    label: "Análisis de supervivencia",
+    options: [
+      {
+        id: "surv_km",
+        label: "Curvas de supervivencia entre grupos",
+        hint: "Tiempo hasta evento con datos censurados.",
+        testId: "kaplan_meier",
+        rationale: "Estimador Kaplan-Meier con intervalos Greenwood y test de Log-Rank.",
+      },
+      {
+        id: "surv_cox",
+        label: "Modelo multivariable de riesgos proporcionales",
+        hint: "Estimar Hazard Ratios ajustados (HR) y validar Schoenfeld.",
+        testId: "cox_ph",
+        rationale: "Regresión de Cox con HR ajustados, C-index de Harrell y contraste de riesgos proporcionales.",
+      },
+    ],
+  },
+  quality: {
+    label: "Planificación, calidad y cribado",
+    options: [
+      {
+        id: "qual_ss",
+        label: "Calcular tamaño muestral o potencia",
+        hint: "Estimar N necesario para protocolo o potencia alcanzada.",
+        testId: "sample_size",
+        rationale: "Calculadora de tamaño muestral y potencia para proporciones, medias, cohortes (RR) y r.",
+      },
+      {
+        id: "qual_na",
+        label: "Auditar datos perdidos (NA)",
+        hint: "Completitud por variable y patrones de ausencia.",
+        testId: "missing_analysis",
+        rationale: "Cuantifica pérdidas por columna y detecta posibles sesgos de captura.",
+      },
+      {
+        id: "qual_out",
+        label: "Detectar valores atípicos extremos",
+        hint: "Criterios IQR de Tukey y |z| robusto basado en MAD.",
+        testId: "outlier_detection",
+        rationale: "Identifica observaciones aberrantes antes del análisis definitivo.",
+      },
+      {
+        id: "qual_mt",
+        label: "Corregir por comparaciones múltiples",
+        hint: "Control de tasa de falsos descubrimientos (FDR / Holm / Bonferroni).",
+        testId: "multiple_testing",
+        rationale: "Ajusta p-valores cuando se contrastan múltiples hipótesis simultáneas.",
+      },
+    ],
+  },
+};
 
 export function AnalysisTab({
   projectId,
@@ -357,9 +642,16 @@ export function AnalysisTab({
   onAskCopilot,
   onAnalysisSaved,
   onAnalysisUpdated,
+  reloadedAnalysis,
+  onConsumeReloadedAnalysis,
 }: AnalysisTabProps) {
   const { user } = useAuth();
   const ds = datasets.find((d) => d.id === activeDatasetId) ?? null;
+  const skipResetRef = useRef(false);
+  const skipAutoDefaultsRef = useRef(false);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardGoal, setWizardGoal] = useState<WizardGoal>("compare_2");
+  const [wizardOptionId, setWizardOptionId] = useState<string>("c2_norm");
 
   const [prepOpen, setPrepOpen] = useState(false);
   const [filters, setFilters] = useState<CohortFilterRule[]>([]);
@@ -423,6 +715,10 @@ export function AnalysisTab({
       ),
     [effectiveVars]
   );
+  const ordMultiVars = useMemo(() => {
+    const multi = effectiveVars.filter((v) => (v.type === "ordinal" || v.type === "categorical") && v.levels.length >= 3);
+    return multi.length ? multi : catVars;
+  }, [effectiveVars, catVars]);
   const allAnalysisVars = useMemo(
     () => effectiveVars.filter((v) => v.type !== "text" && v.type !== "date"),
     [effectiveVars]
@@ -441,6 +737,7 @@ export function AnalysisTab({
   // Advanced test parameters
   const [zThreshold, setZThreshold] = useState(3.0);
   const [iccType, setIccType] = useState<"ICC2_1" | "ICC3_1" | "ICC2_k">("ICC2_1");
+  const [pcaScale, setPcaScale] = useState(true);
 
   // Sample size & power calculator parameters
   const [ssCalcMode, setSsCalcMode] = useState<"sample_size" | "power">("sample_size");
@@ -470,6 +767,10 @@ export function AnalysisTab({
   const [tsSteps, setTsSteps] = useState(6);
 
   useEffect(() => {
+    if (skipResetRef.current) {
+      skipResetRef.current = false;
+      return;
+    }
     setResult(null);
     setSavedRecord(null);
     setFilters([]);
@@ -501,9 +802,147 @@ export function AnalysisTab({
     };
   }, [projectId, activeDatasetId, ds?.n_rows]);
 
+  // Restore saved analysis parameters when triggered from "Análisis guardados"
+  useEffect(() => {
+    if (!reloadedAnalysis) return;
+    const meta = TESTS.find((t) => t.id === reloadedAnalysis.test);
+    const wrapper = (reloadedAnalysis.params ?? {}) as Record<string, unknown>;
+    const p = (
+      wrapper.params && typeof wrapper.params === "object"
+        ? wrapper.params
+        : wrapper
+    ) as Record<string, unknown>;
+    const prep =
+      wrapper.prep && typeof wrapper.prep === "object"
+        ? (wrapper.prep as Partial<CohortPreparationSpec>)
+        : null;
+
+    if (reloadedAnalysis.dataset_id && reloadedAnalysis.dataset_id !== activeDatasetId) {
+      skipResetRef.current = true;
+      onSelectDataset(reloadedAnalysis.dataset_id);
+    }
+
+    if (prep) {
+      const nextFilters = Array.isArray(prep.filters) ? prep.filters : [];
+      const nextDerived = Array.isArray(prep.derived) ? prep.derived : [];
+      setFilters(nextFilters);
+      setDerived(nextDerived);
+      if (nextFilters.length > 0 || nextDerived.length > 0) setPrepOpen(true);
+    } else {
+      setFilters([]);
+      setDerived([]);
+    }
+
+    if (meta) {
+      skipAutoDefaultsRef.current = true;
+      setSelectedTest(meta.id);
+      setActiveCategory(meta.category);
+    }
+
+    const str = (k: string) => (typeof p[k] === "string" ? String(p[k]) : "");
+    const strArr = (k: string) => (Array.isArray(p[k]) ? (p[k] as unknown[]).map(String) : []);
+    const t = reloadedAnalysis.test;
+
+    if (t === "kaplan_meier" || t === "cox_ph") {
+      setOutcome(str("time"));
+      setSecondVar(str("event"));
+      setGroupVar(str("group"));
+      setMultiVars(strArr("predictors"));
+    } else if (t === "incidence_prevalence") {
+      setSecondVar(str("outcome"));
+      setOutcome(str("time"));
+      setGroupVar(str("group"));
+    } else if (t === "epidemiology_2x2") {
+      setGroupVar(str("exposure"));
+      setOutcome(str("outcome"));
+    } else if (t === "chi2") {
+      setOutcome(str("row"));
+      setGroupVar(str("col"));
+    } else if (t === "roc_auc") {
+      setOutcome(str("marker"));
+      setSecondVar(str("outcome"));
+    } else if (t === "diagnostic_test") {
+      setOutcome(str("test_var"));
+      setSecondVar(str("gold_standard"));
+    } else if (t === "paired_ttest" || t === "mcnemar" || t === "kappa_agreement" || t === "bland_altman") {
+      setOutcome(str("var1"));
+      setSecondVar(str("var2"));
+    } else if (t === "ts_trend_seasonal" || t === "ts_arima") {
+      setOutcome(str("outcome"));
+      setSecondVar(str("time"));
+      if (typeof p.period === "number") setTsPeriod(p.period);
+      if (typeof p.auto_order === "boolean") setTsAutoOrder(p.auto_order);
+      if (typeof p.p === "number") setTsP(p.p);
+      if (typeof p.d === "number") setTsD(p.d);
+      if (typeof p.q === "number") setTsQ(p.q);
+      if (typeof p.forecast_steps === "number") setTsSteps(p.forecast_steps);
+    } else if (t === "linreg" || t === "logreg" || t === "ordinal_logreg" || t === "poisson_reg" || t === "negbin_reg") {
+      setOutcome(str("outcome"));
+      setMultiVars(strArr("predictors"));
+    } else if (t === "ancova") {
+      setOutcome(str("outcome"));
+      setGroupVar(str("group"));
+      setMultiVars(strArr("covariates"));
+    } else if (t === "frequencies") {
+      setOutcome(str("var"));
+    } else if (t === "ttest" || t === "mannwhitney" || t === "anova") {
+      setOutcome(str("outcome"));
+      setGroupVar(str("group"));
+    } else if (t === "multiple_testing") {
+      if (p.mode === "pvalues") {
+        setMtMode("pvalues");
+        if (Array.isArray(p.pvalues)) setMtPvaluesText(p.pvalues.join(", "));
+      } else {
+        setMtMode("screen");
+        setOutcome(str("outcome"));
+        setMultiVars(strArr("predictors"));
+      }
+      if (p.method === "fdr_bh" || p.method === "holm" || p.method === "bonferroni") setMtMethod(p.method);
+    } else if (t === "sample_size") {
+      if (p.calc_mode === "sample_size" || p.calc_mode === "power") setSsCalcMode(p.calc_mode);
+      if (p.design === "two_proportions" || p.design === "two_means" || p.design === "correlation" || p.design === "cohort_rr") {
+        setSsDesign(p.design);
+      }
+      if (typeof p.alpha === "number") setSsAlpha(p.alpha);
+      if (typeof p.power === "number") setSsPower(p.power);
+      if (typeof p.ratio === "number") setSsRatio(p.ratio);
+      if (typeof p.n1 === "number") setSsN1(p.n1);
+      if (typeof p.p1 === "number") setSsP1(p.p1);
+      if (typeof p.p2 === "number") setSsP2(p.p2);
+      if (typeof p.rr_val === "number") setSsRrVal(p.rr_val);
+      if (typeof p.diff === "number") setSsDiff(p.diff);
+      if (typeof p.sd_val === "number") setSsSd(p.sd_val);
+      if (typeof p.r_val === "number") setSsR(p.r_val);
+    } else {
+      if (Array.isArray(p.vars)) setMultiVars(strArr("vars"));
+      if (typeof p.group === "string") setGroupVar(p.group);
+      if (p.method === "pearson" || p.method === "spearman" || p.method === "kendall") setCorrMethod(p.method);
+      if (typeof p.z_threshold === "number") setZThreshold(p.z_threshold);
+      if (p.icc_type === "ICC2_1" || p.icc_type === "ICC3_1" || p.icc_type === "ICC2_k") setIccType(p.icc_type);
+      if (typeof p.scale === "boolean") setPcaScale(p.scale);
+    }
+
+    setResult({
+      test: reloadedAnalysis.test,
+      title: reloadedAnalysis.title,
+      summary: reloadedAnalysis.summary,
+      tables: reloadedAnalysis.tables,
+      charts: reloadedAnalysis.charts,
+      ...(reloadedAnalysis.provenance ? { provenance: reloadedAnalysis.provenance } : {}),
+      ...(reloadedAnalysis.reproducible_script ? { reproducible_script: reloadedAnalysis.reproducible_script } : {}),
+    });
+    setSavedRecord(reloadedAnalysis);
+    onConsumeReloadedAnalysis?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reloadedAnalysis]);
+
   // Smart defaults whenever dataset or selectedTest changes
   useEffect(() => {
     if (!ds) return;
+    if (skipAutoDefaultsRef.current) {
+      skipAutoDefaultsRef.current = false;
+      return;
+    }
     if (selectedTest === "table1") {
       setGroupVar(twoLevelVars[0]?.name || catVars[0]?.name || "");
       setMultiVars(allAnalysisVars.slice(0, 6).map((v) => v.name));
@@ -519,16 +958,30 @@ export function AnalysisTab({
     } else if (selectedTest === "mannwhitney") {
       setOutcome(numOrOrdVars[0]?.name || "");
       setGroupVar(twoLevelVars[0]?.name || "");
-    } else if (selectedTest === "paired_ttest") {
+    } else if (selectedTest === "paired_ttest" || selectedTest === "bland_altman") {
       setOutcome(numOrOrdVars[0]?.name || "");
       setSecondVar(numOrOrdVars[1]?.name || numOrOrdVars[0]?.name || "");
     } else if (selectedTest === "anova") {
       setOutcome(numOrOrdVars[0]?.name || "");
       setGroupVar(catVars.find((v) => v.levels.length >= 2)?.name || catVars[0]?.name || "");
+    } else if (selectedTest === "ancova") {
+      const y = numVars[0]?.name || numOrOrdVars[0]?.name || "";
+      const g = catVars.find((v) => v.levels.length >= 2)?.name || catVars[0]?.name || "";
+      setOutcome(y);
+      setGroupVar(g);
+      setMultiVars(allAnalysisVars.filter((v) => v.name !== y && v.name !== g).slice(0, 2).map((v) => v.name));
     } else if (selectedTest === "rm_anova" || selectedTest === "friedman" || selectedTest === "icc") {
       const pool = selectedTest === "friedman" ? numOrOrdVars : numVars;
       const fallbackPool = pool.length >= 2 ? pool : numOrOrdVars;
       setMultiVars(fallbackPool.slice(0, Math.min(4, fallbackPool.length)).map((v) => v.name));
+    } else if (selectedTest === "pca") {
+      const pool = numVars.length >= 2 ? numVars : numOrOrdVars;
+      setMultiVars(pool.slice(0, Math.min(5, pool.length)).map((v) => v.name));
+      setGroupVar("");
+    } else if (selectedTest === "ordinal_logreg") {
+      const y = ordMultiVars[0]?.name || "";
+      setOutcome(y);
+      setMultiVars(allAnalysisVars.filter((v) => v.name !== y).slice(0, 3).map((v) => v.name));
     } else if (selectedTest === "chi2") {
       setOutcome(catVars[0]?.name || "");
       setGroupVar(catVars[1]?.name || catVars[0]?.name || "");
@@ -628,7 +1081,14 @@ export function AnalysisTab({
       case "paired_ttest":
       case "mcnemar":
       case "kappa_agreement":
+      case "bland_altman":
         params = { var1: outcome, var2: secondVar };
+        break;
+      case "ancova":
+        params = { outcome, group: groupVar, covariates: multiVars };
+        break;
+      case "pca":
+        params = { vars: multiVars, scale: pcaScale, group: groupVar || undefined };
         break;
       case "chi2":
         params = { row: outcome, col: groupVar };
@@ -637,7 +1097,7 @@ export function AnalysisTab({
         params = { exposure: groupVar, outcome };
         break;
       case "incidence_prevalence":
-        params = { event: secondVar, time: outcome || undefined, group: groupVar || undefined };
+        params = { outcome: secondVar, time: outcome || undefined, group: groupVar || undefined };
         break;
       case "diagnostic_test":
         params = { test_var: outcome, gold_standard: secondVar };
@@ -650,6 +1110,7 @@ export function AnalysisTab({
         break;
       case "linreg":
       case "logreg":
+      case "ordinal_logreg":
       case "poisson_reg":
       case "negbin_reg":
         params = { outcome, predictors: multiVars };
@@ -768,7 +1229,7 @@ export function AnalysisTab({
 
   if (!ds) {
     return (
-      <div className="apple-card rounded-3xl border border-dashed border-black/[0.12] bg-white p-14 text-center text-sm text-[#6E6E73] dark:border-white/[0.12] dark:bg-[#141416] dark:text-[#98989D]">
+      <div className="apple-card rounded-3xl border border-dashed border-black/[0.12] p-14 text-center text-sm text-[#6E6E73] dark:border-white/[0.12] dark:text-[#98989D]">
         Carga primero una base de datos en la pestaña Datos para ejecutar análisis bioestadísticos.
       </div>
     );
@@ -791,17 +1252,23 @@ export function AnalysisTab({
     "w-full rounded-xl border border-transparent bg-[#F5F5F7] px-2.5 py-1.5 text-xs font-mono text-[#1D1D1F] transition focus:border-[#0071E3] focus:bg-white focus:outline-none dark:border-white/[0.08] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:focus:border-[#0A84FF]";
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[360px_minmax(0,1fr)] xl:grid-cols-[400px_minmax(0,1fr)]">
       {/* Left rail: categorized test selector & parameter builder */}
-      <aside className="lg:col-span-4 space-y-4">
-        <div className="apple-card rounded-2xl border border-black/[0.06] bg-white p-4 dark:border-white/[0.08] dark:bg-[#141416]">
+      <aside className="space-y-4">
+        <div className="apple-card rounded-2xl border border-black/[0.06] p-4 dark:border-white/[0.08]">
           <div className="mb-2 flex items-center justify-between gap-2">
             <label className="text-[11px] font-semibold uppercase tracking-wider text-[#6E6E73] dark:text-[#98989D]">
-              Base activa
+              Base activa · {TESTS.length} pruebas
             </label>
-            <span className="text-[11px] font-medium text-[#86868B] dark:text-[#98989D]">
-              {TESTS.length} pruebas clínicas
-            </span>
+            <button
+              type="button"
+              onClick={() => setWizardOpen(true)}
+              data-testid="open-test-wizard-btn"
+              className="inline-flex items-center gap-1 rounded-lg border border-[#0071E3]/30 bg-[#0071E3]/[0.08] px-2 py-0.5 text-[11px] font-medium text-[#0071E3] transition-colors hover:bg-[#0071E3]/[0.15] dark:border-[#0A84FF]/40 dark:bg-[#0A84FF]/15 dark:text-[#0A84FF]"
+            >
+              <Compass className="h-3 w-3" />
+              ¿Qué prueba necesito?
+            </button>
           </div>
           <select
             value={activeDatasetId}
@@ -892,7 +1359,7 @@ export function AnalysisTab({
                 No hay pruebas que coincidan con «{searchQuery}».
               </div>
             ) : (
-              <div className="space-y-1.5">
+              <div className="clinical-scroll max-h-[250px] space-y-1.5 overflow-y-auto pr-1">
                 {visibleTests.map((t) => {
                   const active = selectedTest === t.id;
                   return (
@@ -902,9 +1369,9 @@ export function AnalysisTab({
                       onClick={() => handleSelectTest(t)}
                       data-testid={`test-btn-${t.id}`}
                       className={cn(
-                        "w-full rounded-xl px-3 py-2.5 text-left transition-all",
+                        "w-full rounded-xl px-3 py-2 text-left transition-all",
                         active
-                          ? "bg-[#0071E3]/[0.07] text-[#1D1D1F] ring-1 ring-[#0071E3]/40 dark:bg-[#0A84FF]/[0.14] dark:text-white dark:ring-[#0A84FF]/50"
+                          ? "bg-[#0071E3]/[0.08] text-[#1D1D1F] ring-1 ring-[#0071E3]/45 dark:bg-[#0A84FF]/[0.15] dark:text-white dark:ring-[#0A84FF]/55"
                           : "border border-black/[0.05] text-[#424245] hover:bg-[#F5F5F7] dark:border-white/[0.06] dark:text-[#D1D1D6] dark:hover:bg-white/[0.04]"
                       )}
                     >
@@ -916,7 +1383,7 @@ export function AnalysisTab({
                           </span>
                         )}
                       </div>
-                      <div className="mt-0.5 text-[11px] text-[#6E6E73] dark:text-[#98989D]">{t.desc}</div>
+                      <div className="mt-0.5 text-[11px] leading-snug text-[#6E6E73] dark:text-[#98989D]">{t.desc}</div>
                     </button>
                   );
                 })}
@@ -926,7 +1393,7 @@ export function AnalysisTab({
         </div>
 
         {/* Declarative Subgroup Filters & Derived Clinical Variables */}
-        <div className="apple-card rounded-2xl border border-black/[0.06] bg-white p-4 dark:border-white/[0.08] dark:bg-[#141416]">
+        <div className="apple-card rounded-2xl border border-black/[0.06] p-4 dark:border-white/[0.08]">
           <button
             type="button"
             onClick={() => setPrepOpen((v) => !v)}
@@ -1331,7 +1798,7 @@ export function AnalysisTab({
         </div>
 
         {/* Dynamic Parameter Form */}
-        <div className="apple-card rounded-2xl border border-black/[0.06] bg-white p-5 space-y-4 dark:border-white/[0.08] dark:bg-[#141416]">
+        <div className="apple-card rounded-2xl border border-black/[0.06] p-5 space-y-4 dark:border-white/[0.08]">
           <div>
             <h4 className="font-heading text-sm font-semibold tracking-tight text-[#1D1D1F] dark:text-[#F5F5F7]">
               {selectedMeta.label}
@@ -1342,11 +1809,14 @@ export function AnalysisTab({
             </p>
           </div>
 
-          {(selectedTest === "ttest" || selectedTest === "mannwhitney" || selectedTest === "anova") && (
+          {(selectedTest === "ttest" ||
+            selectedTest === "mannwhitney" ||
+            selectedTest === "anova" ||
+            selectedTest === "ancova") && (
             <>
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-[#424245] dark:text-[#D1D1D6]">
-                  Variable de resultado (numérica u ordinal)
+                  Variable de resultado ({selectedTest === "ancova" ? "numérica" : "numérica u ordinal"})
                 </label>
                 <select
                   value={outcome}
@@ -1354,7 +1824,7 @@ export function AnalysisTab({
                   className={appleSelectClass}
                   data-testid="param-outcome"
                 >
-                  {numOrOrdVars.map((v) => (
+                  {(selectedTest === "ancova" ? numVars : numOrOrdVars).map((v) => (
                     <option key={v.name} value={v.name}>
                       {v.name}
                       {v.type === "ordinal" ? " (Ordinal)" : ""}
@@ -1364,7 +1834,7 @@ export function AnalysisTab({
               </div>
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-[#424245] dark:text-[#D1D1D6]">
-                  Variable de agrupación {selectedTest === "anova" ? "(≥2 categorías)" : "(2 grupos)"}
+                  Variable de agrupación {selectedTest === "anova" || selectedTest === "ancova" ? "(≥2 categorías)" : "(2 grupos)"}
                 </label>
                 <select
                   value={groupVar}
@@ -1372,7 +1842,7 @@ export function AnalysisTab({
                   className={appleSelectClass}
                   data-testid="param-group"
                 >
-                  {(selectedTest === "anova" ? catVars : twoLevelVars).map((v) => (
+                  {(selectedTest === "anova" || selectedTest === "ancova" ? catVars : twoLevelVars).map((v) => (
                     <option key={v.name} value={v.name}>
                       {v.name} ({v.levels.join(" vs ")})
                     </option>
@@ -1382,18 +1852,18 @@ export function AnalysisTab({
             </>
           )}
 
-          {selectedTest === "paired_ttest" && (
+          {(selectedTest === "paired_ttest" || selectedTest === "bland_altman") && (
             <>
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-[#424245] dark:text-[#D1D1D6]">
-                  Medida 1 (basal)
+                  {selectedTest === "bland_altman" ? "Medición / Método A" : "Medida 1 (basal)"}
                 </label>
                 <select
                   value={outcome}
                   onChange={(e) => setOutcome(e.target.value)}
                   className={appleSelectClass}
                 >
-                  {numOrOrdVars.map((v) => (
+                  {(selectedTest === "bland_altman" ? numVars : numOrOrdVars).map((v) => (
                     <option key={v.name} value={v.name}>
                       {v.name}
                       {v.type === "ordinal" ? " (Ordinal)" : ""}
@@ -1403,14 +1873,14 @@ export function AnalysisTab({
               </div>
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-[#424245] dark:text-[#D1D1D6]">
-                  Medida 2 (seguimiento)
+                  {selectedTest === "bland_altman" ? "Medición / Método B" : "Medida 2 (seguimiento)"}
                 </label>
                 <select
                   value={secondVar}
                   onChange={(e) => setSecondVar(e.target.value)}
                   className={appleSelectClass}
                 >
-                  {numOrOrdVars.map((v) => (
+                  {(selectedTest === "bland_altman" ? numVars : numOrOrdVars).map((v) => (
                     <option key={v.name} value={v.name}>
                       {v.name}
                       {v.type === "ordinal" ? " (Ordinal)" : ""}
@@ -1717,6 +2187,7 @@ export function AnalysisTab({
 
           {(selectedTest === "linreg" ||
             selectedTest === "logreg" ||
+            selectedTest === "ordinal_logreg" ||
             selectedTest === "poisson_reg" ||
             selectedTest === "negbin_reg") && (
             <div>
@@ -1724,9 +2195,11 @@ export function AnalysisTab({
                 Variable dependiente (
                 {selectedTest === "logreg"
                   ? "binaria 0/1"
-                  : selectedTest === "poisson_reg" || selectedTest === "negbin_reg"
-                    ? "conteo ≥ 0"
-                    : "numérica"}
+                  : selectedTest === "ordinal_logreg"
+                    ? "ordinal ≥3 niveles"
+                    : selectedTest === "poisson_reg" || selectedTest === "negbin_reg"
+                      ? "conteo ≥ 0"
+                      : "numérica"}
                 )
               </label>
               <select
@@ -1734,9 +2207,15 @@ export function AnalysisTab({
                 onChange={(e) => setOutcome(e.target.value)}
                 className={appleSelectClass}
               >
-                {(selectedTest === "logreg" ? twoLevelVars : numVars).map((v) => (
+                {(selectedTest === "logreg"
+                  ? twoLevelVars
+                  : selectedTest === "ordinal_logreg"
+                    ? ordMultiVars
+                    : numVars
+                ).map((v) => (
                   <option key={v.name} value={v.name}>
                     {v.name}
+                    {v.type === "ordinal" ? " (Ordinal)" : ""}
                   </option>
                 ))}
               </select>
@@ -1837,6 +2316,33 @@ export function AnalysisTab({
                 <option value="ICC3_1">ICC(3,1) — Consistencia (jueces fijos)</option>
                 <option value="ICC2_k">ICC(2,k) — Promedio de k evaluadores</option>
               </select>
+            </div>
+          )}
+
+          {selectedTest === "pca" && (
+            <div className="space-y-3">
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-[#424245] dark:text-[#D1D1D6]">
+                <input
+                  type="checkbox"
+                  checked={pcaScale}
+                  onChange={(e) => setPcaScale(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-black/20 text-[#0071E3] focus:ring-[#0071E3] dark:border-white/20 dark:text-[#0A84FF]"
+                />
+                Estandarizar variables (matriz de correlación Z · recomendado)
+              </label>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-[#424245] dark:text-[#D1D1D6]">
+                  Etiqueta de grupo para puntos (opcional)
+                </label>
+                <select value={groupVar} onChange={(e) => setGroupVar(e.target.value)} className={appleSelectClass}>
+                  <option value="">Sin etiqueta de grupo</option>
+                  {catVars.map((v) => (
+                    <option key={v.name} value={v.name}>
+                      {v.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           )}
 
@@ -2052,9 +2558,12 @@ export function AnalysisTab({
             selectedTest === "rm_anova" ||
             selectedTest === "friedman" ||
             selectedTest === "icc" ||
+            selectedTest === "ancova" ||
+            selectedTest === "pca" ||
             selectedTest === "correlation" ||
             selectedTest === "linreg" ||
             selectedTest === "logreg" ||
+            selectedTest === "ordinal_logreg" ||
             selectedTest === "poisson_reg" ||
             selectedTest === "negbin_reg" ||
             selectedTest === "cox_ph" ||
@@ -2064,23 +2573,29 @@ export function AnalysisTab({
               <label className="mb-1.5 block text-xs font-medium text-[#424245] dark:text-[#D1D1D6]">
                 {selectedTest === "linreg" ||
                 selectedTest === "logreg" ||
+                selectedTest === "ordinal_logreg" ||
                 selectedTest === "poisson_reg" ||
                 selectedTest === "negbin_reg" ||
                 selectedTest === "cox_ph"
                   ? "Covariables / Predictores"
-                  : selectedTest === "friedman" || selectedTest === "rm_anova"
-                    ? "Medidas repetidas (≥3 variables)"
-                    : selectedTest === "icc"
-                      ? "Evaluadores / Mediciones numéricas (≥2)"
-                      : selectedTest === "multiple_testing"
-                        ? "Variables candidatas a cribar"
-                        : "Variables incluidas"}
+                  : selectedTest === "ancova"
+                    ? "Covariables de ajuste (≥1)"
+                    : selectedTest === "pca"
+                      ? "Variables incluidas (≥2 numéricas u ordinales)"
+                      : selectedTest === "friedman" || selectedTest === "rm_anova"
+                        ? "Medidas repetidas (≥3 variables)"
+                        : selectedTest === "icc"
+                          ? "Evaluadores / Mediciones numéricas (≥2)"
+                          : selectedTest === "multiple_testing"
+                            ? "Variables candidatas a cribar"
+                            : "Variables incluidas"}
               </label>
               <div className="max-h-48 overflow-y-auto space-y-1 rounded-xl border border-black/[0.06] bg-[#F5F5F7]/60 p-2 dark:border-white/[0.08] dark:bg-[#1C1C1E]/60">
                 {(selectedTest === "correlation" ||
                 selectedTest === "friedman" ||
                 selectedTest === "rm_anova" ||
                 selectedTest === "icc" ||
+                selectedTest === "pca" ||
                 selectedTest === "outlier_detection" ||
                 selectedTest === "descriptives"
                   ? selectedTest === "icc" || selectedTest === "outlier_detection" || selectedTest === "rm_anova"
@@ -2091,15 +2606,18 @@ export function AnalysisTab({
                   .filter((v) =>
                     selectedTest === "linreg" ||
                     selectedTest === "logreg" ||
+                    selectedTest === "ordinal_logreg" ||
                     selectedTest === "poisson_reg" ||
                     selectedTest === "negbin_reg" ||
                     selectedTest === "multiple_testing"
                       ? v.name !== outcome
-                      : selectedTest === "cox_ph"
-                        ? v.name !== outcome && v.name !== secondVar
-                        : selectedTest === "table1"
-                          ? v.name !== groupVar
-                          : true
+                      : selectedTest === "ancova"
+                        ? v.name !== outcome && v.name !== groupVar
+                        : selectedTest === "cox_ph"
+                          ? v.name !== outcome && v.name !== secondVar
+                          : selectedTest === "table1"
+                            ? v.name !== groupVar
+                            : true
                   )
                   .map((v) => {
                     const checked = multiVars.includes(v.name);
@@ -2409,7 +2927,7 @@ export function AnalysisTab({
                           setCorrMethod(assessment.recommendedCorrMethod);
                         }
                       }}
-                      className="inline-flex items-center rounded-full bg-[#1D1D1F] px-3 py-1 text-[11px] font-semibold text-white transition hover:opacity-90 dark:bg-white dark:text-[#1D1D1F]"
+                      className="inline-flex items-center rounded-lg bg-[#1D1D1F] px-3 py-1 text-[11px] font-semibold text-white transition hover:opacity-90 dark:bg-white dark:text-[#1D1D1F]"
                     >
                       {assessment.recommendedActionLabel}
                     </button>
@@ -2423,7 +2941,7 @@ export function AnalysisTab({
             disabled={running}
             onClick={runAnalysis}
             data-testid="run-analysis-btn"
-            className="flex w-full items-center justify-center gap-2 rounded-full bg-[#0071E3] px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-[#0077ED] disabled:opacity-60 dark:bg-[#0A84FF] dark:hover:bg-[#1E8EFF]"
+            className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0071E3] px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#0077ED] disabled:opacity-60 dark:bg-[#0A84FF] dark:hover:bg-[#1E8EFF]"
           >
             <Play className="h-4 w-4" />
             {running ? "Calculando…" : "Ejecutar análisis"}
@@ -2432,11 +2950,11 @@ export function AnalysisTab({
       </aside>
 
       {/* Right stage: analytical results */}
-      <section className="lg:col-span-8">
+      <section className="min-w-0">
         {result ? (
           <div className="space-y-4">
             {savedRecord && (
-              <div className="apple-card flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-black/[0.06] bg-white px-4 py-2.5 text-xs dark:border-white/[0.08] dark:bg-[#141416]">
+              <div className="apple-card flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-black/[0.06] px-4 py-2.5 text-xs dark:border-white/[0.08]">
                 <span className="text-[#6E6E73] dark:text-[#98989D]">
                   Guardado automáticamente en <strong className="font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">Análisis guardados</strong>
                 </span>
@@ -2445,10 +2963,10 @@ export function AnalysisTab({
                   onClick={() => void handleToggleFavorite()}
                   data-testid="pin-active-analysis-btn"
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+                    "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors",
                     savedRecord.is_pinned
-                      ? "border-amber-300/80 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
-                      : "border-black/[0.08] bg-white text-[#1D1D1F] hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:hover:bg-white/[0.08]"
+                      ? "border-amber-300/80 bg-amber-50/85 text-amber-800 hover:bg-amber-100 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300"
+                      : "border-black/[0.08] bg-white/70 text-[#1D1D1F] hover:bg-white/95 dark:border-white/[0.12] dark:bg-white/[0.06] dark:text-[#F5F5F7] dark:hover:bg-white/[0.12]"
                   )}
                 >
                   {savedRecord.is_pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
@@ -2459,20 +2977,210 @@ export function AnalysisTab({
             <ResultView result={result} onAskCopilot={onAskCopilot} />
           </div>
         ) : (
-          <div className="apple-card flex h-full min-h-[440px] flex-col items-center justify-center rounded-3xl border border-dashed border-black/[0.12] bg-white p-12 text-center dark:border-white/[0.12] dark:bg-[#141416]">
-            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#0071E3]/10 text-[#0071E3] dark:bg-[#0A84FF]/15 dark:text-[#0A84FF]">
-              <BarChart3 className="h-6 w-6" />
-            </span>
-            <h3 className="mt-4 font-heading text-lg font-semibold tracking-tight text-[#1D1D1F] dark:text-[#F5F5F7]">
-              Mesa de trabajo bioestadística
-            </h3>
-            <p className="mt-1.5 max-w-md text-sm leading-relaxed text-[#6E6E73] dark:text-[#98989D]">
-              Explora las {CATEGORIES.length} categorías clínicas en el panel izquierdo, elige una de las {TESTS.length} pruebas y pulsa{" "}
-              <strong className="font-medium text-[#1D1D1F] dark:text-[#F5F5F7]">Ejecutar análisis</strong> para generar tablas APA, intervalos de confianza, script reproducible y gráficos interactivos.
-            </p>
+          <div className="apple-card flex h-full min-h-[calc(100vh-14.5rem)] flex-col justify-between rounded-2xl border border-black/[0.07] p-7 sm:p-9 dark:border-white/[0.08]">
+            <div className="space-y-5">
+              <div className="flex items-start justify-between gap-4 border-b border-black/[0.06] pb-5 dark:border-white/[0.07]">
+                <div className="flex items-start gap-3.5">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#0071E3]/10 text-[#0071E3] dark:bg-[#0A84FF]/15 dark:text-[#0A84FF]">
+                    <BarChart3 className="h-5 w-5" />
+                  </span>
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#0071E3] dark:text-[#0A84FF]">
+                      {CATEGORIES.find((c) => c.id === selectedMeta.category)?.label ?? "Bioestadística"}
+                    </p>
+                    <h3 className="mt-0.5 font-heading text-xl font-semibold tracking-tight text-[#1D1D1F] dark:text-white">
+                      {selectedMeta.label}
+                    </h3>
+                    <p className="mt-1 max-w-xl text-sm leading-relaxed text-[#6E6E73] dark:text-[#98989D]">
+                      {selectedMeta.desc}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-xl border border-black/[0.06] bg-[#F5F5F7]/60 p-4 dark:border-white/[0.07] dark:bg-[#1C1C1E]/60">
+                  <div className="text-[11px] font-medium text-[#6E6E73] dark:text-[#98989D]">Cohorte activa</div>
+                  <div className="mt-1 truncate font-heading text-sm font-semibold text-[#1D1D1F] dark:text-white">
+                    {ds.name}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-black/[0.06] bg-[#F5F5F7]/60 p-4 dark:border-white/[0.07] dark:bg-[#1C1C1E]/60">
+                  <div className="text-[11px] font-medium text-[#6E6E73] dark:text-[#98989D]">Registros elegibles</div>
+                  <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#1D1D1F] dark:text-white">
+                    {effectiveRows.length}
+                    {preparedCohort && preparedCohort.eligibleRows !== preparedCohort.totalRows && (
+                      <span className="ml-1.5 text-xs font-normal text-[#6E6E73] dark:text-[#98989D]">
+                        / {preparedCohort.totalRows}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-black/[0.06] bg-[#F5F5F7]/60 p-4 dark:border-white/[0.07] dark:bg-[#1C1C1E]/60">
+                  <div className="text-[11px] font-medium text-[#6E6E73] dark:text-[#98989D]">Variables disponibles</div>
+                  <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-[#1D1D1F] dark:text-white">
+                    {effectiveVars.length}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-8 grid grid-cols-1 gap-4 border-t border-black/[0.06] pt-6 sm:grid-cols-3 dark:border-white/[0.07]">
+              <div>
+                <div className="font-mono text-[11px] font-semibold text-[#0071E3] dark:text-[#0A84FF]">01 · Prueba</div>
+                <p className="mt-1 text-xs leading-relaxed text-[#6E6E73] dark:text-[#98989D]">
+                  Explora las {CATEGORIES.length} categorías clínicas o busca entre las {TESTS.length} pruebas disponibles.
+                </p>
+              </div>
+              <div>
+                <div className="font-mono text-[11px] font-semibold text-[#0071E3] dark:text-[#0A84FF]">02 · Variables</div>
+                <p className="mt-1 text-xs leading-relaxed text-[#6E6E73] dark:text-[#98989D]">
+                  Asigna las columnas en el panel izquierdo y revisa el chequeo automático de supuestos.
+                </p>
+              </div>
+              <div>
+                <div className="font-mono text-[11px] font-semibold text-[#0071E3] dark:text-[#0A84FF]">03 · Publicación</div>
+                <p className="mt-1 text-xs leading-relaxed text-[#6E6E73] dark:text-[#98989D]">
+                  Obtén tablas APA, gráficos PNG, citas metodológicas y script Python reproducible.
+                </p>
+              </div>
+            </div>
           </div>
         )}
       </section>
+
+      {/* Interactive Statistical Test Decision Wizard Modal */}
+      {wizardOpen && (() => {
+        const goalGroup = WIZARD_OPTIONS[wizardGoal];
+        const chosenOpt =
+          goalGroup.options.find((o) => o.id === wizardOptionId) ?? goalGroup.options[0];
+        const recTestMeta = TESTS.find((t) => t.id === chosenOpt.testId) ?? TESTS[0];
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-md">
+            <div
+              data-testid="test-wizard-modal"
+              className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-white/60 bg-white/90 shadow-2xl backdrop-blur-2xl dark:border-white/[0.12] dark:bg-[#14161D]/92"
+            >
+              <div className="flex items-center justify-between border-b border-black/[0.06] px-6 py-4 dark:border-white/[0.08]">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#0071E3]/10 text-[#0071E3] dark:bg-[#0A84FF]/15 dark:text-[#0A84FF]">
+                    <Compass className="h-4 w-4" />
+                  </span>
+                  <div>
+                    <h3 className="font-heading text-base font-semibold text-[#1D1D1F] dark:text-[#F5F5F7]">
+                      Asistente metodológico de selección de pruebas
+                    </h3>
+                    <p className="text-xs text-[#6E6E73] dark:text-[#98989D]">
+                      Elige tu objetivo clínico y la naturaleza de la variable para identificar la prueba indicada.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setWizardOpen(false)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-[#86868B] hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 space-y-5 overflow-y-auto p-6">
+                <div>
+                  <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[#6E6E73] dark:text-[#98989D]">
+                    1 · Objetivo clínico del contraste
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {(Object.keys(WIZARD_OPTIONS) as WizardGoal[]).map((gKey) => {
+                      const active = wizardGoal === gKey;
+                      return (
+                        <button
+                          key={gKey}
+                          type="button"
+                          onClick={() => {
+                            setWizardGoal(gKey);
+                            setWizardOptionId(WIZARD_OPTIONS[gKey].options[0].id);
+                          }}
+                          className={cn(
+                            "rounded-xl border px-3.5 py-2.5 text-left text-xs font-medium transition-colors",
+                            active
+                              ? "border-[#0071E3] bg-[#0071E3]/[0.08] text-[#0071E3] dark:border-[#0A84FF] dark:bg-[#0A84FF]/15 dark:text-[#0A84FF]"
+                              : "border-black/[0.08] bg-white/70 text-[#1D1D1F] hover:bg-white dark:border-white/[0.1] dark:bg-white/[0.04] dark:text-[#F5F5F7]"
+                          )}
+                        >
+                          {WIZARD_OPTIONS[gKey].label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[#6E6E73] dark:text-[#98989D]">
+                    2 · Escala de medida o diseño específico
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {goalGroup.options.map((opt) => {
+                      const active = chosenOpt.id === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setWizardOptionId(opt.id)}
+                          className={cn(
+                            "rounded-xl border p-3 text-left transition-colors",
+                            active
+                              ? "border-[#0071E3] bg-[#0071E3]/[0.07] dark:border-[#0A84FF] dark:bg-[#0A84FF]/15"
+                              : "border-black/[0.08] bg-white/70 hover:bg-white dark:border-white/[0.1] dark:bg-white/[0.04]"
+                          )}
+                        >
+                          <div className="text-xs font-semibold text-[#1D1D1F] dark:text-white">{opt.label}</div>
+                          <div className="mt-1 text-[11px] text-[#6E6E73] dark:text-[#98989D]">{opt.hint}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border border-[#0071E3]/30 bg-[#0071E3]/[0.06] p-4 dark:border-[#0A84FF]/35 dark:bg-[#0A84FF]/10">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-[#0071E3] dark:text-[#0A84FF]">
+                    Prueba recomendada
+                  </div>
+                  <h4 className="mt-1 font-heading text-base font-semibold text-[#1D1D1F] dark:text-white">
+                    {recTestMeta.label}
+                  </h4>
+                  <p className="mt-1 text-xs leading-relaxed text-[#424245] dark:text-[#D1D1D6]">
+                    {chosenOpt.rationale}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 border-t border-black/[0.06] bg-white/80 px-6 py-4 dark:border-white/[0.08] dark:bg-[#14161D]/85">
+                <button
+                  type="button"
+                  onClick={() => setWizardOpen(false)}
+                  className="rounded-full border border-black/[0.08] px-4 py-2 text-xs font-medium text-[#1D1D1F] dark:border-white/[0.12] dark:text-[#F5F5F7]"
+                >
+                  Cerrar
+                </button>
+                <button
+                  type="button"
+                  data-testid="apply-wizard-test-btn"
+                  onClick={() => {
+                    setSelectedTest(recTestMeta.id);
+                    setActiveCategory(recTestMeta.category);
+                    setSearchQuery("");
+                    setWizardOpen(false);
+                    toast.success(`Prueba seleccionada: ${recTestMeta.label}`);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#0071E3] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0077ED] dark:bg-[#0A84FF]"
+                >
+                  Aplicar prueba recomendada
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

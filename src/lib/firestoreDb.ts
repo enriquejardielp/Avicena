@@ -2000,6 +2000,44 @@ export async function updateDatasetVariableType(
   }
 }
 
+export async function updateDatasetVariableLabel(
+  projectId: string,
+  dataset: Dataset,
+  varName: string,
+  newLabel: string,
+  user: User
+): Promise<Dataset> {
+  ensureVerifiedUser(user);
+  const cleanLabel = newLabel.trim().slice(0, 160);
+  if (!cleanLabel) {
+    throw new Error("La etiqueta de la variable no puede quedar vacía.");
+  }
+  const path = `projects/${projectId}/datasets/${dataset.id}`;
+  try {
+    const updatedVars = dataset.variables.map((v) =>
+      v.name === varName ? { ...v, label: cleanLabel } : v
+    );
+    await updateDoc(doc(db, "projects", projectId, "datasets", dataset.id), {
+      variables: updatedVars,
+      updatedAt: serverTimestamp(),
+    });
+    await appendAuditLog(
+      projectId,
+      {
+        action: "DATASET_SCHEMA_UPDATE",
+        resourceType: "dataset",
+        resourceId: dataset.id,
+        outcome: "SUCCESS",
+        details: { varName, newLabel: cleanLabel },
+      },
+      { strict: true }
+    );
+    return { ...dataset, variables: updatedVars };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function updateDatasetRow(
   projectId: string,
   dataset: Dataset,
@@ -2128,6 +2166,166 @@ export async function updateDatasetRow(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function addDatasetRow(
+  projectId: string,
+  dataset: Dataset,
+  newData: Record<string, Cell>,
+  user: User
+): Promise<void> {
+  ensureVerifiedUser(user);
+  if (dataset.source !== "upload") {
+    throw new Error("Los registros de un cuaderno CRF se añaden desde «Capturar paciente (CRF)».");
+  }
+  await assertStudyOpenForCapture(projectId);
+  const dsPath = `projects/${projectId}/datasets/${dataset.id}`;
+  try {
+    const dsSnap = await getDoc(doc(db, "projects", projectId, "datasets", dataset.id));
+    if (!dsSnap.exists()) throw new Error("Base de datos no encontrada.");
+    const dsData = dsSnap.data() as { chunkCount?: number; nRows?: number };
+    const currentChunks = Number(dsData.chunkCount ?? dataset.chunk_count ?? 0);
+    let nextChunkCount = currentChunks;
+    let targetChunkIdx = Math.max(0, currentChunks - 1);
+
+    if (currentChunks === 0) {
+      targetChunkIdx = 0;
+      nextChunkCount = 1;
+      await setDoc(doc(db, "projects", projectId, "datasetChunks", `${dataset.id}_0`), {
+        projectId,
+        datasetId: dataset.id,
+        chunkIndex: 0,
+        rows: [newData],
+        updatedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const lastChunkId = `${dataset.id}_${targetChunkIdx}`;
+      const lastSnap = await getDoc(doc(db, "projects", projectId, "datasetChunks", lastChunkId));
+      const existingRows = lastSnap.exists()
+        ? [...((lastSnap.data() as { rows?: Record<string, Cell>[] }).rows ?? [])]
+        : [];
+      if (existingRows.length >= CHUNK_SIZE) {
+        targetChunkIdx = currentChunks;
+        nextChunkCount = currentChunks + 1;
+        await setDoc(doc(db, "projects", projectId, "datasetChunks", `${dataset.id}_${targetChunkIdx}`), {
+          projectId,
+          datasetId: dataset.id,
+          chunkIndex: targetChunkIdx,
+          rows: [newData],
+          updatedBy: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        existingRows.push(newData);
+        await updateDoc(doc(db, "projects", projectId, "datasetChunks", lastChunkId), {
+          rows: existingRows,
+          updatedBy: user.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    const all = await getDatasetWithRows(projectId, { ...dataset, chunk_count: nextChunkCount });
+    const updatedVars = recomputeVarLevels(dataset.variables, all.rows);
+    await updateDoc(doc(db, "projects", projectId, "datasets", dataset.id), {
+      variables: updatedVars,
+      nRows: all.rows.length,
+      chunkCount: nextChunkCount,
+      updatedAt: serverTimestamp(),
+    });
+
+    await appendAuditLog(
+      projectId,
+      {
+        action: "RECORD_CREATE",
+        resourceType: "datasetChunkRow",
+        resourceId: `${dataset.id}:${targetChunkIdx}`,
+        outcome: "SUCCESS",
+        details: { datasetId: dataset.id, rowCount: all.rows.length, via: "data_table" },
+      },
+      { strict: true }
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, dsPath);
+  }
+}
+
+export async function materializeDatasetVariable(
+  projectId: string,
+  dataset: Dataset,
+  newVar: Variable,
+  computedValues: Cell[],
+  user: User,
+  reason = "Creación o recodificación de variable en sábana de datos"
+): Promise<Dataset> {
+  ensureVerifiedUser(user);
+  if (dataset.source !== "upload") {
+    throw new Error(
+      "Las bases nacidas de un CRF gestionan sus fórmulas en el diseñador del CRF o mediante variables derivadas en Bioestadística."
+    );
+  }
+  await assertStudyOpenForCapture(projectId);
+  const dsPath = `projects/${projectId}/datasets/${dataset.id}`;
+  try {
+    const full = await getDatasetWithRows(projectId, dataset);
+    const chunkItems = full.rowItems.filter((it) => it.source === "chunk");
+    if (full.rowItems.some((it) => it.source === "crf")) {
+      throw new Error(
+        "Esta cohorte combina registros CRF con bloqueo de versiones; crea esta columna temporalmente en «Subgrupo y variables calculadas» dentro de Bioestadística."
+      );
+    }
+    if (computedValues.length !== chunkItems.length) {
+      throw new Error("El número de valores calculados no coincide con las filas de la base.");
+    }
+
+    const chunkMap = new Map<number, Record<string, Cell>[]>();
+    chunkItems.forEach((item, idx) => {
+      const [chunkStr] = item.row_id.split(":");
+      const chunkIdx = Number(chunkStr);
+      const arr = chunkMap.get(chunkIdx) ?? [];
+      arr.push({ ...item.data, [newVar.name]: computedValues[idx] ?? null });
+      chunkMap.set(chunkIdx, arr);
+    });
+
+    for (const [chunkIdx, rows] of chunkMap.entries()) {
+      await updateDoc(doc(db, "projects", projectId, "datasetChunks", `${dataset.id}_${chunkIdx}`), {
+        rows,
+        updatedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const nextRows = chunkItems.map((item, idx) => ({ ...item.data, [newVar.name]: computedValues[idx] ?? null }));
+    const existingIdx = dataset.variables.findIndex((v) => v.name === newVar.name);
+    const baseVars =
+      existingIdx >= 0
+        ? dataset.variables.map((v, i) => (i === existingIdx ? newVar : v))
+        : [...dataset.variables, newVar];
+    const updatedVars = recomputeVarLevels(baseVars, nextRows);
+
+    await updateDoc(doc(db, "projects", projectId, "datasets", dataset.id), {
+      variables: updatedVars,
+      updatedAt: serverTimestamp(),
+    });
+
+    await appendAuditLog(
+      projectId,
+      {
+        action: "DATASET_SCHEMA_UPDATE",
+        resourceType: "dataset",
+        resourceId: dataset.id,
+        outcome: "SUCCESS",
+        reason: reason.trim().slice(0, 500),
+        details: { varName: newVar.name, varType: newVar.type, rowCount: nextRows.length },
+      },
+      { strict: true }
+    );
+
+    return { ...dataset, variables: updatedVars };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, dsPath);
   }
 }
 

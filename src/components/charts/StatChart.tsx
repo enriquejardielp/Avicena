@@ -75,10 +75,14 @@ function ChartTooltip({
     return !dk.endsWith("__ciRange");
   });
 
+  const pointLabel = row && "label" in row && row.label ? String(row.label) : null;
+
   return (
     <div className="rounded-xl border border-black/[0.08] bg-white/95 px-3 py-2 text-xs shadow-lg backdrop-blur-md dark:border-white/[0.12] dark:bg-[#1C1C1E]/95">
-      {!isRoc && label !== undefined && label !== "" && (
-        <div className="mb-1 font-semibold text-slate-900 dark:text-slate-100">{String(label)}</div>
+      {!isRoc && (pointLabel || (label !== undefined && label !== "")) && (
+        <div className="mb-1 font-semibold text-slate-900 dark:text-slate-100">
+          {pointLabel ?? String(label)}
+        </div>
       )}
       {isBox ? (
         <div className="space-y-0.5 font-mono tabular-nums text-slate-700 dark:text-slate-300">
@@ -350,17 +354,19 @@ export function StatChart({ chart, height = 300 }: { chart: ResultChart; height?
             ))}
           </Pie>
           <Tooltip
-            formatter={(val: unknown, name: unknown) => {
-              const num = Number(val ?? 0);
+            content={({ active, payload }) => {
+              if (!active || !payload?.length) return null;
+              const entry = payload[0];
+              const num = Number(entry?.value ?? 0);
               const pct = totalCount > 0 ? ((num / totalCount) * 100).toFixed(1) : "0.0";
-              return [`${num} (${pct}%)`, String(name)];
-            }}
-            contentStyle={{
-              backgroundColor: "rgba(255,255,255,0.96)",
-              borderRadius: "12px",
-              border: "1px solid rgba(0,0,0,0.08)",
-              fontSize: "12px",
-              color: "#0F172A",
+              return (
+                <div className="rounded-xl border border-black/[0.08] bg-white/95 px-3 py-2 text-xs shadow-lg backdrop-blur-md dark:border-white/[0.12] dark:bg-[#1C1C1E]/95">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">{String(entry?.name ?? "")}</div>
+                  <div className="mt-0.5 font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                    {num} ({pct}%)
+                  </div>
+                </div>
+              );
             }}
           />
           <Legend wrapperStyle={{ fontSize: 12 }} />
@@ -566,15 +572,25 @@ export function StatChart({ chart, height = 300 }: { chart: ResultChart; height?
       </ResponsiveContainer>
     );
   } else {
-    const xmin = Number(chart.meta?.xmin ?? 0);
-    const xmax = Number(chart.meta?.xmax ?? 0);
+    const xmin = Number(chart.meta?.xmin ?? NaN);
+    const xmax = Number(chart.meta?.xmax ?? NaN);
     const slope = Number(chart.meta?.slope ?? 0);
     const intercept = Number(chart.meta?.intercept ?? 0);
     const hasTrend = Number.isFinite(xmin) && Number.isFinite(xmax) && xmax > xmin;
+    const loaLow = chart.meta?.loaLow !== undefined ? Number(chart.meta.loaLow) : NaN;
+    const loaHigh = chart.meta?.loaHigh !== undefined ? Number(chart.meta.loaHigh) : NaN;
+    const hasLoa = Number.isFinite(loaLow) && Number.isFinite(loaHigh);
+    const hasRefZero = Boolean(chart.meta?.refZero);
+    const yVals = chart.data.map((d) => Number(d.y)).filter(Number.isFinite);
+    const minY = yVals.length ? Math.min(...yVals, ...(hasLoa ? [loaLow] : []), ...(hasRefZero ? [0] : [])) : -1;
+    const maxY = yVals.length ? Math.max(...yVals, ...(hasLoa ? [loaHigh] : []), ...(hasRefZero ? [0] : [])) : 1;
+    const yPad = Math.max(1e-3, (maxY - minY) * 0.1);
+    const yDomain: [number | "auto", number | "auto"] =
+      hasLoa && yVals.length ? [Number((minY - yPad).toFixed(3)), Number((maxY + yPad).toFixed(3))] : ["auto", "auto"];
 
     body = (
       <ResponsiveContainer width="100%" height="100%">
-        <ScatterChart margin={{ top: 10, right: 16, left: 0, bottom: 8 }}>
+        <ScatterChart margin={{ top: 14, right: 20, left: 4, bottom: 8 }}>
           <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
           <XAxis
             type="number"
@@ -592,9 +608,29 @@ export function StatChart({ chart, height = 300 }: { chart: ResultChart; height?
             tick={axisStyle}
             tickLine={false}
             axisLine={{ stroke: gridColor }}
-            domain={["auto", "auto"]}
+            domain={yDomain}
           />
           <Tooltip cursor={{ strokeDasharray: "3 3" }} content={<ChartTooltip />} />
+          {hasRefZero && <ReferenceLine y={0} stroke="#94A3B8" strokeDasharray="3 3" strokeWidth={1} />}
+          {hasRefZero && !hasLoa && <ReferenceLine x={0} stroke="#94A3B8" strokeDasharray="3 3" strokeWidth={1} />}
+          {hasLoa && (
+            <>
+              <ReferenceLine
+                y={loaHigh}
+                stroke="#DC2626"
+                strokeDasharray="5 4"
+                strokeWidth={1.6}
+                label={{ value: `+1.96 DE (${loaHigh.toFixed(2)})`, position: "insideTopRight", fill: "#DC2626", fontSize: 10 }}
+              />
+              <ReferenceLine
+                y={loaLow}
+                stroke="#DC2626"
+                strokeDasharray="5 4"
+                strokeWidth={1.6}
+                label={{ value: `−1.96 DE (${loaLow.toFixed(2)})`, position: "insideBottomRight", fill: "#DC2626", fontSize: 10 }}
+              />
+            </>
+          )}
           <Scatter
             name="Observaciones"
             data={chart.data}
@@ -610,6 +646,11 @@ export function StatChart({ chart, height = 300 }: { chart: ResultChart; height?
               ]}
               stroke="#EA580C"
               strokeWidth={2}
+              label={
+                hasLoa
+                  ? { value: `Sesgo (${intercept.toFixed(2)})`, position: "insideTopLeft", fill: "#EA580C", fontSize: 10 }
+                  : undefined
+              }
             />
           )}
         </ScatterChart>
@@ -618,7 +659,7 @@ export function StatChart({ chart, height = 300 }: { chart: ResultChart; height?
   }
 
   return (
-    <div className="rounded-2xl border border-black/[0.06] bg-white p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03),0_8px_24px_-12px_rgba(0,0,0,0.06)] dark:border-white/[0.08] dark:bg-[#141416]">
+    <div className="apple-card rounded-2xl border border-black/[0.06] p-5 dark:border-white/[0.08]">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div>
           <h4 className="font-heading text-sm font-semibold text-[#1D1D1F] dark:text-white">{chart.title}</h4>
@@ -642,10 +683,10 @@ export function StatChart({ chart, height = 300 }: { chart: ResultChart; height?
               onClick={() => setShowSurvivalCi((v) => !v)}
               data-testid="km-ci-toggle"
               aria-pressed={showSurvivalCi}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                 showSurvivalCi
                   ? "border-[#0071E3]/40 bg-[#0071E3]/10 text-[#0071E3] dark:border-[#0A84FF]/50 dark:bg-[#0A84FF]/15 dark:text-[#0A84FF]"
-                  : "border-black/[0.08] bg-white text-[#6E6E73] hover:bg-[#F5F5F7] dark:border-white/[0.1] dark:bg-[#1C1C1E] dark:text-[#98989D]"
+                  : "border-black/[0.08] bg-white/65 text-[#6E6E73] hover:bg-white/90 dark:border-white/[0.1] dark:bg-white/[0.06] dark:text-[#98989D] dark:hover:bg-white/[0.1]"
               }`}
               title="Mostrar u ocultar el sombreado del intervalo de confianza del 95%"
             >
@@ -664,7 +705,7 @@ export function StatChart({ chart, height = 300 }: { chart: ResultChart; height?
             type="button"
             onClick={handleCopyChart}
             data-testid="copy-chart-btn"
-            className="inline-flex items-center gap-1 rounded-full border border-black/[0.08] bg-[#F5F5F7] px-3 py-1 text-xs font-medium text-[#1D1D1F] transition-colors hover:bg-[#ECECEF] dark:border-white/[0.1] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:hover:bg-[#2C2C2E]"
+            className="inline-flex items-center gap-1 rounded-lg border border-black/[0.08] bg-white/65 px-2.5 py-1 text-xs font-medium text-[#1D1D1F] transition-colors hover:bg-white/90 dark:border-white/[0.1] dark:bg-white/[0.06] dark:text-[#F5F5F7] dark:hover:bg-white/[0.12]"
             title="Copiar gráfico como imagen para pegar en Word"
           >
             {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
@@ -674,7 +715,7 @@ export function StatChart({ chart, height = 300 }: { chart: ResultChart; height?
             type="button"
             onClick={handleDownloadChart}
             data-testid="download-chart-btn"
-            className="inline-flex items-center gap-1 rounded-full border border-black/[0.08] bg-white px-2.5 py-1 text-xs font-medium text-[#6E6E73] transition-colors hover:bg-[#F5F5F7] hover:text-[#1D1D1F] dark:border-white/[0.1] dark:bg-[#141416] dark:text-[#98989D] dark:hover:bg-[#1C1C1E]"
+            className="inline-flex items-center gap-1 rounded-lg border border-black/[0.08] bg-white px-2.5 py-1 text-xs font-medium text-[#6E6E73] transition-colors hover:bg-[#F5F5F7] hover:text-[#1D1D1F] dark:border-white/[0.1] dark:bg-[#141416] dark:text-[#98989D] dark:hover:bg-[#1C1C1E]"
             title="Descargar gráfico en PNG"
           >
             <Download className="h-3.5 w-3.5" />

@@ -34,6 +34,12 @@ export function AppShell({ children, me }: AppShellProps) {
 
   const displayName = me?.name || user?.displayName || user?.email?.split("@")[0] || "Investigador";
   const displayEmail = me?.email || user?.email || "";
+  const initials = displayName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("") || "AV";
 
   const handleResendVerification = async () => {
     try {
@@ -95,10 +101,10 @@ export function AppShell({ children, me }: AppShellProps) {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F5F5F7] text-[#1D1D1F] dark:bg-black dark:text-[#F5F5F7]">
-      <header className="sticky top-0 z-40 h-14 border-b border-black/[0.06] bg-white/80 backdrop-blur-xl dark:border-white/[0.08] dark:bg-[#0D0D0F]/80">
-        <div className="mx-auto flex h-full max-w-7xl items-center justify-between gap-8 px-4 sm:px-6">
-          <div className="flex items-center gap-7 min-w-0">
+    <div className="min-h-screen flex flex-col bg-transparent text-[#1D1D1F] dark:text-[#F5F5F7]">
+      <header className="sticky top-0 z-40 h-14 border-b border-black/[0.06] bg-white/62 backdrop-blur-2xl backdrop-saturate-150 dark:border-white/[0.09] dark:bg-[#0B0D12]/68">
+        <div className="flex h-full w-full items-center justify-between gap-6 px-4 sm:px-6 lg:px-8">
+          <div className="flex items-center gap-6 min-w-0">
             <Link
               to="/"
               className="flex items-center gap-2.5 shrink-0 whitespace-nowrap group"
@@ -107,36 +113,38 @@ export function AppShell({ children, me }: AppShellProps) {
               <img
                 src="/avicena-logo.png"
                 alt="Avicena"
-                className="h-8 w-8 drop-shadow-xs transition-transform duration-200 group-hover:scale-[1.03]"
+                className="h-7 w-7 drop-shadow-xs transition-transform duration-200 group-hover:scale-[1.03]"
               />
-              <span className="font-heading text-[17px] font-semibold tracking-tight text-[#1D1D1F] dark:text-white">
+              <span className="font-heading text-[16px] font-semibold tracking-tight text-[#1D1D1F] dark:text-white">
                 Avicena
               </span>
             </Link>
+
+            <span className="hidden sm:block h-4 w-px bg-black/[0.08] dark:bg-white/[0.1]" aria-hidden="true" />
 
             <nav className="flex items-center gap-1" aria-label="Navegación principal">
               <Link
                 to="/"
                 className={cn(
-                  "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors",
+                  "flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium whitespace-nowrap shrink-0 transition-colors",
                   pathname === "/" || pathname.startsWith("/proyectos") || pathname.startsWith("/formularios")
-                    ? "bg-black/[0.05] text-[#1D1D1F] dark:bg-white/[0.1] dark:text-white"
+                    ? "bg-black/[0.06] text-[#1D1D1F] dark:bg-white/[0.1] dark:text-white"
                     : "text-[#6E6E73] hover:bg-black/[0.04] hover:text-[#1D1D1F] dark:text-[#98989D] dark:hover:bg-white/[0.06] dark:hover:text-white"
                 )}
                 data-testid="nav-estudios"
               >
-                <FolderKanban className="h-3.5 w-3.5" />
+                <FolderKanban className="h-3.5 w-3.5 text-[#0071E3] dark:text-[#0A84FF]" />
                 Estudios
               </Link>
             </nav>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {user && !user.emailVerified && (
               <button
                 type="button"
                 onClick={handleResendVerification}
-                className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-amber-300/80 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 dark:border-amber-800/60 dark:bg-amber-950/40 dark:text-amber-200"
+                className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-amber-300/80 bg-amber-50/85 px-2.5 py-1.5 text-xs font-medium text-amber-900 backdrop-blur-md hover:bg-amber-100/90 dark:border-amber-800/60 dark:bg-amber-950/50 dark:text-amber-200"
                 title="Verifica tu correo electrónico para sincronizar proyectos en la nube"
               >
                 <MailCheck className="h-3.5 w-3.5" />
@@ -144,11 +152,23 @@ export function AppShell({ children, me }: AppShellProps) {
               </button>
             )}
 
+            <div className="hidden md:flex items-center gap-2.5 pr-1">
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#0071E3]/12 font-heading text-[11px] font-semibold text-[#0071E3] dark:bg-[#0A84FF]/18 dark:text-[#0A84FF]">
+                {initials}
+              </span>
+              <div className="flex flex-col text-left leading-tight">
+                <span className="text-xs font-semibold text-[#1D1D1F] dark:text-white">{displayName}</span>
+                <span className="max-w-[200px] truncate text-[11px] text-[#6E6E73] dark:text-[#98989D]">{displayEmail}</span>
+              </div>
+            </div>
+
+            <span className="hidden md:block h-4 w-px bg-black/[0.08] dark:bg-white/[0.1]" aria-hidden="true" />
+
             <button
               type="button"
               onClick={() => setSecurityOpen(true)}
               data-testid="account-security-btn"
-              className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-white px-3 py-1.5 text-xs font-medium text-[#1D1D1F] transition-colors hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:hover:bg-[#2C2C2E]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-black/[0.08] bg-white/65 px-2.5 py-1.5 text-xs font-medium text-[#1D1D1F] backdrop-blur-md transition-colors hover:bg-white/90 dark:border-white/[0.1] dark:bg-white/[0.06] dark:text-[#F5F5F7] dark:hover:bg-white/[0.12]"
               title="Seguridad de cuenta y autenticación multifactor"
             >
               <ShieldCheck
@@ -157,22 +177,17 @@ export function AppShell({ children, me }: AppShellProps) {
                   mfaEnrolledFactors.length > 0 ? "text-emerald-600 dark:text-emerald-400" : "text-[#6E6E73] dark:text-[#98989D]"
                 )}
               />
-              <span className="hidden md:inline">Seguridad</span>
+              <span className="hidden sm:inline">Seguridad</span>
             </button>
-
-            <div className="hidden sm:flex flex-col text-right leading-tight pr-1.5">
-              <span className="text-xs font-semibold text-[#1D1D1F] dark:text-white">{displayName}</span>
-              <span className="text-[11px] text-[#6E6E73] dark:text-[#98989D]">{displayEmail}</span>
-            </div>
 
             <button
               type="button"
               onClick={() => void signOutUser()}
               data-testid="logout-btn"
-              className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.08] bg-white px-3 py-1.5 text-xs font-medium text-[#1D1D1F] transition-colors hover:bg-[#F5F5F7] dark:border-white/[0.12] dark:bg-[#1C1C1E] dark:text-[#F5F5F7] dark:hover:bg-[#2C2C2E]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-black/[0.08] bg-white/65 px-2.5 py-1.5 text-xs font-medium text-[#1D1D1F] backdrop-blur-md transition-colors hover:bg-white/90 dark:border-white/[0.1] dark:bg-white/[0.06] dark:text-[#F5F5F7] dark:hover:bg-white/[0.12]"
             >
-              <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">Salir</span>
+              <LogOut className="h-3.5 w-3.5 text-[#6E6E73] dark:text-[#98989D]" />
+              <span className="hidden sm:inline">Salir</span>
             </button>
 
             <button
@@ -180,7 +195,7 @@ export function AppShell({ children, me }: AppShellProps) {
               onClick={toggleTheme}
               aria-label={theme === "dark" ? "Activar tema claro" : "Activar tema oscuro"}
               data-testid="theme-toggle"
-              className="flex h-8 w-8 items-center justify-center rounded-full border border-black/[0.08] bg-white text-[#6E6E73] transition-colors hover:bg-[#F5F5F7] hover:text-[#1D1D1F] dark:border-white/[0.12] dark:bg-[#1C1C1E] dark:text-[#98989D] dark:hover:bg-[#2C2C2E] dark:hover:text-white"
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-black/[0.08] bg-white/65 text-[#6E6E73] backdrop-blur-md transition-colors hover:bg-white/90 hover:text-[#1D1D1F] dark:border-white/[0.1] dark:bg-white/[0.06] dark:text-[#98989D] dark:hover:bg-white/[0.12] dark:hover:text-white"
             >
               {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
             </button>
@@ -190,12 +205,12 @@ export function AppShell({ children, me }: AppShellProps) {
 
       {securityOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
           aria-label="Seguridad de cuenta"
         >
-          <div className="w-full max-w-lg rounded-[24px] border border-black/[0.08] bg-white p-6 shadow-2xl dark:border-white/[0.12] dark:bg-[#141416] space-y-5">
+          <div className="w-full max-w-lg rounded-2xl border border-white/60 bg-white/82 p-6 shadow-2xl backdrop-blur-2xl dark:border-white/[0.12] dark:bg-[#14161C]/84 space-y-5">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h2 className="font-heading text-lg font-semibold text-[#1D1D1F] dark:text-white">
@@ -211,14 +226,14 @@ export function AppShell({ children, me }: AppShellProps) {
                   setSecurityOpen(false);
                   setTotpStart(null);
                 }}
-                className="flex h-8 w-8 items-center justify-center rounded-full border border-black/[0.08] text-[#6E6E73] hover:text-[#1D1D1F] dark:border-white/[0.12] dark:text-[#98989D] dark:hover:text-white"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-black/[0.08] text-[#6E6E73] hover:text-[#1D1D1F] dark:border-white/[0.12] dark:text-[#98989D] dark:hover:text-white"
                 aria-label="Cerrar"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="rounded-2xl border border-black/[0.06] bg-[#F5F5F7]/70 p-4 space-y-2 text-xs dark:border-white/[0.08] dark:bg-[#1C1C1E]/70">
+            <div className="rounded-xl border border-black/[0.06] bg-[#F5F5F7]/70 p-4 space-y-2 text-xs dark:border-white/[0.08] dark:bg-[#1C1C1E]/70">
               <div className="flex items-center justify-between">
                 <span className="text-[#6E6E73] dark:text-[#98989D]">Correo verificado</span>
                 <span className={user?.emailVerified ? "font-semibold text-emerald-600 dark:text-emerald-400" : "font-semibold text-amber-600"}>
@@ -254,7 +269,7 @@ export function AppShell({ children, me }: AppShellProps) {
                     type="button"
                     disabled={mfaBusy}
                     onClick={() => void handleBeginTotp()}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-[#0071E3] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#0077ED] disabled:opacity-60 dark:bg-[#0A84FF]"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0071E3] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#0077ED] disabled:opacity-60 dark:bg-[#0A84FF]"
                   >
                     <KeyRound className="h-3.5 w-3.5" />
                     Configurar TOTP
@@ -279,7 +294,7 @@ export function AppShell({ children, me }: AppShellProps) {
                     type="button"
                     disabled={mfaBusy}
                     onClick={() => void handleUnenroll(f.uid)}
-                    className="inline-flex items-center gap-1 rounded-full border border-rose-200 px-2.5 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:border-rose-900/50 dark:text-rose-400"
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 dark:border-rose-900/50 dark:text-rose-400"
                   >
                     <Trash2 className="h-3 w-3" />
                     Retirar

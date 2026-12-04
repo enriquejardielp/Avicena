@@ -34,6 +34,10 @@ export const VALID_TEST_NAMES: [TestName, ...TestName[]] = [
   "multiple_testing",
   "ts_trend_seasonal",
   "ts_arima",
+  "bland_altman",
+  "ancova",
+  "pca",
+  "ordinal_logreg",
 ];
 
 const varNameSchema = z
@@ -139,7 +143,7 @@ export const AnalysisSpecSchema = z.discriminatedUnion("test", [
     options: specOptionsSchema.default(defaultOptions),
     params: z.object({
       vars: z.array(varNameSchema).min(2, "ICC requiere al menos 2 evaluadores o mediciones.").max(20),
-      icc_type: z.enum(["agreement", "consistency"]).default("agreement"),
+      icc_type: z.enum(["ICC2_1", "ICC3_1", "ICC2_k", "agreement", "consistency"]).default("ICC2_1"),
     }),
   }),
   z.object({
@@ -286,6 +290,38 @@ export const AnalysisSpecSchema = z.discriminatedUnion("test", [
       auto_order: z.boolean().default(true),
     }),
   }),
+  z.object({
+    specVersion: z.literal(ANALYSIS_SPEC_VERSION).default(ANALYSIS_SPEC_VERSION),
+    test: z.literal("bland_altman"),
+    options: specOptionsSchema.default(defaultOptions),
+    params: z.object({ var1: varNameSchema, var2: varNameSchema }),
+  }),
+  z.object({
+    specVersion: z.literal(ANALYSIS_SPEC_VERSION).default(ANALYSIS_SPEC_VERSION),
+    test: z.literal("ancova"),
+    options: specOptionsSchema.default(defaultOptions),
+    params: z.object({
+      outcome: varNameSchema,
+      group: varNameSchema,
+      covariates: varListSchema,
+    }),
+  }),
+  z.object({
+    specVersion: z.literal(ANALYSIS_SPEC_VERSION).default(ANALYSIS_SPEC_VERSION),
+    test: z.literal("pca"),
+    options: specOptionsSchema.default(defaultOptions),
+    params: z.object({
+      vars: z.array(varNameSchema).min(2, "El PCA requiere al menos 2 variables numéricas u ordinales.").max(40),
+      scale: z.boolean().default(true),
+      group: optionalVarNameSchema,
+    }),
+  }),
+  z.object({
+    specVersion: z.literal(ANALYSIS_SPEC_VERSION).default(ANALYSIS_SPEC_VERSION),
+    test: z.literal("ordinal_logreg"),
+    options: specOptionsSchema.default(defaultOptions),
+    params: z.object({ outcome: varNameSchema, predictors: varListSchema }),
+  }),
 ]);
 
 export type AnalysisSpec = z.infer<typeof AnalysisSpecSchema>;
@@ -321,6 +357,9 @@ export function buildValidatedAnalysisSpec(
   if (test === "ts_arima" && typeof cleanParams.auto_order === "string") {
     cleanParams.auto_order = cleanParams.auto_order === "true";
   }
+  if (test === "pca" && typeof cleanParams.scale === "string") {
+    cleanParams.scale = cleanParams.scale === "true";
+  }
 
   return AnalysisSpecSchema.parse({
     specVersion: ANALYSIS_SPEC_VERSION,
@@ -351,7 +390,7 @@ export function extractReferencedVariables(spec: AnalysisSpec): string[] {
     const val = p[key];
     if (typeof val === "string" && val.trim()) refs.add(val.trim());
   }
-  for (const arrKey of ["vars", "predictors"]) {
+  for (const arrKey of ["vars", "predictors", "covariates"]) {
     const arr = p[arrKey];
     if (Array.isArray(arr)) {
       for (const item of arr) {

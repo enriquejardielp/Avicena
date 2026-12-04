@@ -1467,7 +1467,8 @@ def run_kappa(rows: list[dict[str, Any]], params: dict[str, Any]) -> dict[str, A
 
 def run_icc(rows: list[dict[str, Any]], params: dict[str, Any], var_map: dict[str, dict[str, Any]], options: dict[str, Any]) -> dict[str, Any]:
     vars_list: list[str] = params["vars"]
-    icc_type = params.get("icc_type", "agreement")
+    raw_type = str(params.get("icc_type", "ICC2_1"))
+    icc_mode = "ICC3_1" if raw_type in ("consistency", "ICC3_1") else "ICC2_k" if raw_type == "ICC2_k" else "ICC2_1"
     if len(vars_list) < 2:
         raise WorkerStatsError("ICC requiere al menos 2 evaluadores o mediciones numéricas.")
     series_list = [extract_aligned_series(rows, v, var_map) for v in vars_list]
@@ -1488,39 +1489,46 @@ def run_icc(rows: list[dict[str, Any]], params: dict[str, Any], var_map: dict[st
     ms_err = ss_err / max(1, (n - 1) * (k - 1))
 
     alpha = float(options.get("alpha", 0.05))
-    # ICC(2,1) Two-way random, single measures, absolute agreement
-    icc21 = (ms_rows - ms_err) / (ms_rows + (k - 1) * ms_err + (k / n) * (ms_cols - ms_err))
-    # ICC(3,1) Two-way mixed, single measures, consistency
-    icc31 = (ms_rows - ms_err) / (ms_rows + (k - 1) * ms_err)
-    # ICC(2,k) / ICC(3,k) Average measures
-    icc2k = (ms_rows - ms_err) / (ms_rows + (ms_cols - ms_err) / n)
+    icc21 = (ms_rows - ms_err) / max(1e-12, ms_rows + (k - 1) * ms_err + (k / n) * (ms_cols - ms_err))
+    icc31 = (ms_rows - ms_err) / max(1e-12, ms_rows + (k - 1) * ms_err)
+    icc2k = (ms_rows - ms_err) / max(1e-12, ms_rows + (ms_cols - ms_err) / n)
     icc3k = (ms_rows - ms_err) / ms_rows if ms_rows > 0 else 0.0
 
     f_val = ms_rows / ms_err
     df1, df2 = n - 1, (n - 1) * (k - 1)
     p_val = float(sp_stats.f.sf(f_val, df1, df2))
 
-    def icc_ci_consistency(icc_v: float) -> tuple[float, float]:
-        f_l = f_val / float(sp_stats.f.ppf(1.0 - alpha / 2.0, df1, df2))
-        f_u = f_val * float(sp_stats.f.ppf(1.0 - alpha / 2.0, df2, df1))
-        lo = (f_l - 1.0) / (f_l + (k - 1))
-        hi = (f_u - 1.0) / (f_u + (k - 1))
-        _ = icc_v
-        return max(-1.0, min(1.0, lo)), max(-1.0, min(1.0, hi))
+    f_l3 = f_val / float(sp_stats.f.ppf(1.0 - alpha / 2.0, df1, df2))
+    f_u3 = f_val * float(sp_stats.f.ppf(1.0 - alpha / 2.0, df2, df1))
+    lo31 = max(-1.0, min(1.0, (f_l3 - 1.0) / (f_l3 + (k - 1))))
+    hi31 = max(-1.0, min(1.0, (f_u3 - 1.0) / (f_u3 + (k - 1))))
+    lo3k = max(-1.0, min(1.0, 1.0 - 1.0 / max(1e-9, f_l3)))
+    hi3k = max(-1.0, min(1.0, 1.0 - 1.0 / max(1e-9, f_u3)))
 
-    # McGraw & Wong (1996) approximate CI for ICC(2,1)
     fj = ms_cols / ms_err
-    vn = (k - 1) * (n - 1) * ((k * icc21 * fj + n * (1.0 + (k - 1) * icc21) - k * icc21) ** 2)
-    vd = (n - 1) * (k * icc21 * fj) ** 2 + (n * (1.0 + (k - 1) * icc21) - k * icc21) ** 2
-    v_df = max(1.0, vn / max(1e-9, vd))
-    f_l2 = float(sp_stats.f.ppf(1.0 - alpha / 2.0, n - 1, v_df))
-    f_u2 = float(sp_stats.f.ppf(1.0 - alpha / 2.0, v_df, n - 1))
-    lo21 = max(-1.0, min(1.0, (n * (ms_rows - f_l2 * ms_err)) / (f_l2 * (k * ms_cols + (k * n - k - n) * ms_err) + n * ms_rows)))
-    hi21 = max(-1.0, min(1.0, (n * (f_u2 * ms_rows - ms_err)) / (k * ms_cols + (k * n - k - n) * ms_err + n * f_u2 * ms_rows)))
-    lo31, hi31 = icc_ci_consistency(icc31)
+    vn21 = (k - 1) * (n - 1) * ((k * icc21 * fj + n * (1.0 + (k - 1) * icc21) - k * icc21) ** 2)
+    vd21 = (n - 1) * (k * icc21 * fj) ** 2 + (n * (1.0 + (k - 1) * icc21) - k * icc21) ** 2
+    v_df21 = max(1.0, vn21 / max(1e-9, vd21))
+    f_l21 = float(sp_stats.f.ppf(1.0 - alpha / 2.0, n - 1, v_df21))
+    f_u21 = float(sp_stats.f.ppf(1.0 - alpha / 2.0, v_df21, n - 1))
+    lo21 = max(-1.0, min(1.0, (n * (ms_rows - f_l21 * ms_err)) / (f_l21 * (k * ms_cols + (k * n - k - n) * ms_err) + n * ms_rows)))
+    hi21 = max(-1.0, min(1.0, (n * (f_u21 * ms_rows - ms_err)) / (k * ms_cols + (k * n - k - n) * ms_err + n * f_u21 * ms_rows)))
 
-    primary = icc21 if icc_type == "agreement" else icc31
-    p_lo, p_hi = (lo21, hi21) if icc_type == "agreement" else (lo31, hi31)
+    vn2k = (k - 1) * (n - 1) * ((k * icc2k * fj + n * (1.0 + (k - 1) * icc2k) - k * icc2k) ** 2)
+    vd2k = (n - 1) * (k * icc2k * fj) ** 2 + (n * (1.0 + (k - 1) * icc2k) - k * icc2k) ** 2
+    v_df2k = max(1.0, vn2k / max(1e-9, vd2k))
+    f_l2k = float(sp_stats.f.ppf(1.0 - alpha / 2.0, n - 1, v_df2k))
+    f_u2k = float(sp_stats.f.ppf(1.0 - alpha / 2.0, v_df2k, n - 1))
+    lo2k = max(-1.0, min(1.0, (n * (ms_rows - f_l2k * ms_err)) / (f_l2k * (ms_cols - ms_err) + n * ms_rows)))
+    hi2k = max(-1.0, min(1.0, (n * (f_u2k * ms_rows - ms_err)) / ((ms_cols - ms_err) + n * f_u2k * ms_rows)))
+
+    if icc_mode == "ICC3_1":
+        primary, p_lo, p_hi, primary_lbl = icc31, lo31, hi31, "ICC(3,1) consistencia"
+    elif icc_mode == "ICC2_k":
+        primary, p_lo, p_hi, primary_lbl = icc2k, lo2k, hi2k, "ICC(2,k) acuerdo promedio"
+    else:
+        primary, p_lo, p_hi, primary_lbl = icc21, lo21, hi21, "ICC(2,1) acuerdo absoluto"
+
     koo_li = "Excelente (>0.90)" if primary > 0.90 else "Buena (0.75–0.90)" if primary >= 0.75 else "Moderada (0.50–0.75)" if primary >= 0.50 else "Pobre (<0.50)"
 
     charts: list[dict[str, Any]] = []
@@ -1535,24 +1543,24 @@ def run_icc(rows: list[dict[str, Any]], params: dict[str, Any], var_map: dict[st
         })
 
     citations = build_library_citations([
-        ("numpy", "Descomposición de sumas de cuadrados ANOVA bifactorial para ICC(2,1), ICC(3,1) e ICC promedio"),
+        ("numpy", "Descomposición de sumas de cuadrados ANOVA bifactorial para ICC(2,1), ICC(3,1), ICC(2,k) e ICC(3,k)"),
         ("scipy", "Distribución F e intervalos de confianza de McGraw & Wong (1996) (scipy.stats.f)"),
     ])
     return {
         "result": {
             "test": "icc",
             "title": f"Coeficiente de correlación intraclase (ICC): {', '.join(vars_list)}",
-            "summary": f"{'ICC(2,1) acuerdo absoluto' if icc_type == 'agreement' else 'ICC(3,1) consistencia'} = {rn(primary, 3)} (IC95%: {rn(p_lo, 3)}–{rn(p_hi, 3)}), p = {fp(p_val)} → fiabilidad {koo_li}.",
+            "summary": f"{primary_lbl} = {rn(primary, 3)} (IC95%: {rn(p_lo, 3)}–{rn(p_hi, 3)}), p = {fp(p_val)} → fiabilidad {koo_li}.",
             "tables": [{
                 "title": "Estimaciones ICC (modelo aleatorio/mixto bifactorial)",
                 "columns": ["Tipo de ICC", "Estimación", "IC 95%", "F", "gl1 / gl2", "p", "Koo & Li (2016)"],
                 "rows": [
-                    ["ICC(2,1) Acuerdo absoluto (medida única)", rn(icc21, 3), f"{rn(lo21, 3)} – {rn(hi21, 3)}", rn(f_val, 2), f"{df1}/{df2}", fp(p_val), koo_li if icc_type == "agreement" else "—"],
-                    ["ICC(3,1) Consistencia (medida única)", rn(icc31, 3), f"{rn(lo31, 3)} – {rn(hi31, 3)}", rn(f_val, 2), f"{df1}/{df2}", fp(p_val), koo_li if icc_type == "consistency" else "—"],
-                    ["ICC(2,k) Acuerdo absoluto (promedio)", rn(icc2k, 3), "—", "—", "—", "—", "—"],
-                    ["ICC(3,k) Consistencia (promedio)", rn(icc3k, 3), "—", "—", "—", "—", "—"],
+                    ["ICC(2,1) Acuerdo absoluto (medida única)", rn(icc21, 3), f"{rn(lo21, 3)} – {rn(hi21, 3)}", rn(f_val, 2), f"{df1}/{df2}", fp(p_val), koo_li if icc_mode == "ICC2_1" else "—"],
+                    ["ICC(3,1) Consistencia (medida única)", rn(icc31, 3), f"{rn(lo31, 3)} – {rn(hi31, 3)}", rn(f_val, 2), f"{df1}/{df2}", fp(p_val), koo_li if icc_mode == "ICC3_1" else "—"],
+                    ["ICC(2,k) Acuerdo absoluto (promedio)", rn(icc2k, 3), f"{rn(lo2k, 3)} – {rn(hi2k, 3)}", rn(f_val, 2), f"{df1}/{df2}", fp(p_val), koo_li if icc_mode == "ICC2_k" else "—"],
+                    ["ICC(3,k) Consistencia (promedio)", rn(icc3k, 3), f"{rn(lo3k, 3)} – {rn(hi3k, 3)}", rn(f_val, 2), f"{df1}/{df2}", fp(p_val), "—"],
                 ],
-                "note": f"N = {n} sujetos, k = {k} mediciones/evaluadores. Línea diagonal en gráfico representa identidad perfecta (y = x).",
+                "note": f"N = {n} sujetos, k = {k} mediciones/evaluadores. Modelo principal: {primary_lbl}.",
             }],
             "charts": charts,
         },
@@ -2943,5 +2951,551 @@ def dispatch_test(spec: dict[str, Any], variables: list[dict[str, Any]], rows: l
         return run_ts_trend_seasonal(rows, params)
     if test == "ts_arima":
         return run_ts_arima(rows, params)
+    if test == "bland_altman":
+        return run_bland_altman(rows, params, var_map, options)
+    if test == "ancova":
+        return run_ancova(rows, params, var_map, options)
+    if test == "pca":
+        return run_pca(rows, params, var_map)
+    if test == "ordinal_logreg":
+        return run_ordinal_logreg(rows, params, var_map, options)
 
     raise WorkerStatsError(f"UNSUPPORTED_TEST:{test}")
+
+
+# =============================================================================
+# 9. Bland-Altman, ANCOVA, PCA & Ordinal Logistic Regression
+# =============================================================================
+
+def run_bland_altman(rows: list[dict[str, Any]], params: dict[str, Any], var_map: dict[str, dict[str, Any]], options: dict[str, Any]) -> dict[str, Any]:
+    v1, v2 = params["var1"], params["var2"]
+    if v1 == v2:
+        raise WorkerStatsError("Selecciona dos mediciones distintas para evaluar su acuerdo Bland-Altman.")
+    s1 = extract_aligned_series(rows, v1, var_map)
+    s2 = extract_aligned_series(rows, v2, var_map)
+    pairs = [(float(a), float(b)) for a, b in zip(s1, s2) if a is not None and b is not None]
+    if len(pairs) < 3:
+        raise WorkerStatsError("Se necesitan al menos 3 pares completos para calcular límites de acuerdo Bland-Altman.")
+
+    arr1 = np.asarray([p[0] for p in pairs], dtype=float)
+    arr2 = np.asarray([p[1] for p in pairs], dtype=float)
+    avgs = 0.5 * (arr1 + arr2)
+    diffs = arr1 - arr2
+    n = int(len(diffs))
+    alpha = float(options.get("alpha", 0.05))
+    tc = float(sp_stats.t.ppf(1.0 - alpha / 2.0, n - 1))
+
+    bias = float(np.mean(diffs))
+    sd_diff = float(np.std(diffs, ddof=1))
+    se_bias = sd_diff / math.sqrt(n)
+    bias_lo, bias_hi = bias - tc * se_bias, bias + tc * se_bias
+
+    loa_low = bias - 1.96 * sd_diff
+    loa_high = bias + 1.96 * sd_diff
+    se_loa = sd_diff * math.sqrt(1.0 / n + (1.96 ** 2) / max(1, 2 * (n - 1)))
+    loa_low_ci = (loa_low - tc * se_loa, loa_low + tc * se_loa)
+    loa_high_ci = (loa_high - tc * se_loa, loa_high + tc * se_loa)
+
+    inside = int(np.sum((diffs >= loa_low) & (diffs <= loa_high)))
+    pct_in = 100.0 * inside / n
+
+    t_bias, p_bias = sp_stats.ttest_1samp(diffs, 0.0)
+    lin_res = sp_stats.linregress(avgs, diffs)
+
+    citations = build_library_citations([
+        ("scipy", "Contraste t de sesgo medio y regresión de sesgo proporcional (scipy.stats.ttest_1samp, linregress)"),
+        ("numpy", "Límites de acuerdo ±1.96 DE de Bland & Altman (1986)"),
+    ])
+    return {
+        "result": {
+            "test": "bland_altman",
+            "title": f"Acuerdo de Bland-Altman: {v1} vs {v2}",
+            "summary": f"Bland-Altman (N={n}): sesgo = {rn(bias, 3)} (IC95%: {rn(bias_lo, 3)}–{rn(bias_hi, 3)}, p={fp(float(p_bias))}), LoA 95% [{rn(loa_low, 3)}, {rn(loa_high, 3)}], {rn(pct_in, 1)}% dentro de LoA.",
+            "tables": [
+                {
+                    "title": f"Sesgo sistemático y Límites de Acuerdo al 95% ({v1} − {v2})",
+                    "columns": ["Métrica", "Estimación", "EE", "IC 95%"],
+                    "rows": [
+                        ["Pares completos (N)", n, "—", "—"],
+                        [f"Sesgo medio ({v1} − {v2})", rn(bias, 3), rn(se_bias, 3), f"{rn(bias_lo, 3)} – {rn(bias_hi, 3)}"],
+                        ["DE de las diferencias", rn(sd_diff, 3), "—", "—"],
+                        ["Límite inferior de acuerdo (−1.96 DE)", rn(loa_low, 3), rn(se_loa, 3), f"{rn(loa_low_ci[0], 3)} – {rn(loa_low_ci[1], 3)}"],
+                        ["Límite superior de acuerdo (+1.96 DE)", rn(loa_high, 3), rn(se_loa, 3), f"{rn(loa_high_ci[0], 3)} – {rn(loa_high_ci[1], 3)}"],
+                        ["Observaciones dentro de LoA 95%", f"{inside}/{n} ({rn(pct_in, 1)}%)", "—", "—"],
+                    ],
+                    "note": "Límites de acuerdo de Bland & Altman (1986) con IC 95% exacto para sesgo y límites.",
+                },
+                {
+                    "title": "Diagnóstico de sesgo sistemático y proporcional",
+                    "columns": ["Contraste", "Estadístico", "Valor p", "Interpretación"],
+                    "rows": [
+                        ["Sesgo sistemático ≠ 0 (t pareada)", f"t({n - 1}) = {rn(float(t_bias), 3)}", fp(float(p_bias)), "Existe diferencia sistemática entre métodos" if float(p_bias) < 0.05 else "Sin sesgo sistemático significativo"],
+                        ["Sesgo proporcional (Diferencia ~ Media)", f"β = {rn(float(lin_res.slope), 4)} (r = {rn(float(lin_res.rvalue), 3)})", fp(float(lin_res.pvalue)), "⚠ El sesgo varía con la magnitud de la medición" if float(lin_res.pvalue) < 0.05 else "Acuerdo homogéneo en todo el rango"],
+                    ],
+                    "note": "",
+                },
+            ],
+            "charts": [{
+                "type": "scatter",
+                "title": f"Gráfico de Bland-Altman ({v1} vs {v2})",
+                "x": "x",
+                "series": ["y"],
+                "data": [{"x": rn(float(avgs[i]), 3), "y": rn(float(diffs[i]), 3)} for i in range(min(800, n))],
+                "meta": {
+                    "xlabel": f"Media ({v1}, {v2})",
+                    "ylabel": f"Diferencia ({v1} − {v2})",
+                    "xmin": rn(float(np.min(avgs)), 3),
+                    "xmax": rn(float(np.max(avgs)), 3),
+                    "slope": 0.0,
+                    "intercept": rn(bias, 4),
+                    "loaLow": rn(loa_low, 4),
+                    "loaHigh": rn(loa_high, 4),
+                    "refZero": True,
+                },
+            }],
+        },
+        "citations": citations,
+        "warnings": [],
+    }
+
+
+def run_ancova(rows: list[dict[str, Any]], params: dict[str, Any], var_map: dict[str, dict[str, Any]], options: dict[str, Any]) -> dict[str, Any]:
+    outcome = params["outcome"]
+    group = params["group"]
+    covariates: list[str] = [c for c in (params.get("covariates") or []) if c not in (outcome, group)]
+    if not covariates:
+        raise WorkerStatsError("ANCOVA requiere al menos 1 covariable de ajuste.")
+
+    y_ser = extract_aligned_series(rows, outcome, var_map)
+    cov_series: dict[str, list[Any]] = {}
+    cov_is_cat: dict[str, bool] = {}
+    for cv in covariates:
+        ctype = var_map.get(cv, {}).get("type", "numeric")
+        if ctype in ("categorical", "binary"):
+            cov_is_cat[cv] = True
+            cov_series[cv] = [to_lbl(r.get(cv)) for r in rows]
+        else:
+            cov_is_cat[cv] = False
+            cov_series[cv] = extract_aligned_series(rows, cv, var_map)
+
+    recs = []
+    for i, r in enumerate(rows):
+        yv = y_ser[i]
+        gv = to_lbl(r.get(group))
+        if yv is None or gv is None:
+            continue
+        item: dict[str, Any] = {"__y__": float(yv), "__g__": str(gv)}
+        ok = True
+        for cv in covariates:
+            val = cov_series[cv][i]
+            if val is None:
+                ok = False
+                break
+            item[cv] = str(val) if cov_is_cat[cv] else float(val)
+        if ok:
+            recs.append(item)
+
+    df = pd.DataFrame(recs)
+    if df.empty:
+        raise WorkerStatsError("No hay casos completos para ajustar el modelo ANCOVA.")
+    grp_meta = var_map.get(group, {})
+    grp_levels = [lv for lv in (grp_meta.get("levels") or sorted(df["__g__"].unique().tolist())) if lv in set(df["__g__"].unique())]
+    if len(grp_levels) < 2:
+        raise WorkerStatsError(f"La variable de grupo '{group}' necesita al menos 2 categorías.")
+    if any((df["__g__"] == lv).sum() < 2 for lv in grp_levels):
+        raise WorkerStatsError("Cada categoría de grupo en ANCOVA debe tener al menos 2 observaciones completas.")
+
+    # Group dummies (ref = grp_levels[0]) + centered covariate design columns
+    g_cat = pd.Categorical(df["__g__"], categories=grp_levels)
+    G_dum = pd.get_dummies(g_cat, drop_first=True, dtype=float)
+    G_dum.columns = [f"__grp__{c}" for c in G_dum.columns]
+
+    cov_blocks: list[tuple[str, list[str]]] = []
+    cov_cols_df = []
+    numeric_cov_cols: list[str] = []
+    for cv in covariates:
+        if cov_is_cat[cv]:
+            c_lvs = (var_map.get(cv, {}) or {}).get("levels") or sorted(df[cv].unique().tolist())
+            c_cat = pd.Categorical(df[cv], categories=[lv for lv in c_lvs if lv in set(df[cv].unique())])
+            d_sub = pd.get_dummies(c_cat, prefix=cv, prefix_sep=": ", drop_first=True, dtype=float)
+            d_sub = d_sub - d_sub.mean(axis=0)
+            cov_blocks.append((cv, list(d_sub.columns)))
+            cov_cols_df.append(d_sub)
+        else:
+            s_c = df[[cv]].astype(float) - float(df[cv].astype(float).mean())
+            cov_blocks.append((cv, [cv]))
+            cov_cols_df.append(s_c)
+            numeric_cov_cols.append(cv)
+
+    X_cov = pd.concat(cov_cols_df, axis=1)
+    X_full = sm.add_constant(pd.concat([G_dum, X_cov], axis=1), has_constant="add")
+    y_arr = df["__y__"].to_numpy(dtype=float)
+    n = int(len(df))
+    p_cols = int(X_full.shape[1])
+    if n <= p_cols + 2:
+        raise WorkerStatsError("Insuficientes grados de libertad para ajustar el ANCOVA.")
+
+    full_model = sm.OLS(y_arr, X_full).fit()
+    rss_full = float(full_model.ssr)
+    df_resid = int(full_model.df_resid)
+    ms_resid = rss_full / max(1, df_resid)
+
+    # Type III SS for Group & each covariate block
+    X_no_grp = sm.add_constant(X_cov, has_constant="add")
+    no_grp_model = sm.OLS(y_arr, X_no_grp).fit()
+    ss_group = max(0.0, float(no_grp_model.ssr) - rss_full)
+    df_group = len(grp_levels) - 1
+    f_group = (ss_group / df_group) / ms_resid if ms_resid > 0 else 0.0
+    p_group = float(sp_stats.f.sf(f_group, df_group, df_resid))
+    eta2_group = ss_group / max(1e-12, ss_group + rss_full)
+
+    anova_rows: list[list[Any]] = [
+        [f"{group} (efecto ajustado)", df_group, rn(ss_group, 3), rn(ss_group / df_group, 3), rn(f_group, 3), fp(p_group), rn(eta2_group, 3)],
+    ]
+    for cv_name, block_cols in cov_blocks:
+        X_red = X_full.drop(columns=block_cols)
+        red_model = sm.OLS(y_arr, X_red).fit()
+        ss_c = max(0.0, float(red_model.ssr) - rss_full)
+        df_c = len(block_cols)
+        f_c = (ss_c / df_c) / ms_resid if ms_resid > 0 and df_c > 0 else 0.0
+        p_c = float(sp_stats.f.sf(f_c, df_c, df_resid))
+        eta_c = ss_c / max(1e-12, ss_c + rss_full)
+        anova_rows.append([f"Covariable: {cv_name}", df_c, rn(ss_c, 3), rn(ss_c / max(1, df_c), 3), rn(f_c, 3), fp(p_c), rn(eta_c, 3)])
+    anova_rows.append(["Error residual", df_resid, rn(rss_full, 3), rn(ms_resid, 3), "—", "—", "—"])
+
+    # Adjusted Marginal Means & Unadjusted means
+    alpha = float(options.get("alpha", 0.05))
+    tc = float(sp_stats.t.ppf(1.0 - alpha / 2.0, df_resid))
+    cov_mat = full_model.cov_params().to_numpy(dtype=float)
+    beta = full_model.params.to_numpy(dtype=float)
+    emm_vals = []
+    for g_idx, lv in enumerate(grp_levels):
+        raw_vals = df[df["__g__"] == lv]["__y__"].to_numpy(dtype=float)
+        raw_m, raw_sd = float(np.mean(raw_vals)), float(np.std(raw_vals, ddof=1))
+        adj_m = float(beta[0]) if g_idx == 0 else float(beta[0] + beta[g_idx])
+        var_m = float(cov_mat[0, 0]) if g_idx == 0 else float(cov_mat[0, 0] + cov_mat[g_idx, g_idx] + 2.0 * cov_mat[0, g_idx])
+        se_m = math.sqrt(max(0.0, var_m))
+        emm_vals.append({"level": lv, "n": int(len(raw_vals)), "raw_m": raw_m, "raw_sd": raw_sd, "adj_m": adj_m, "se": se_m, "lo": adj_m - tc * se_m, "hi": adj_m + tc * se_m})
+
+    pair_raw = []
+    for a in range(len(grp_levels)):
+        for b in range(a + 1, len(grp_levels)):
+            diff = emm_vals[a]["adj_m"] - emm_vals[b]["adj_m"]
+            if a == 0:
+                v_diff = float(cov_mat[b, b])
+            elif b == 0:
+                v_diff = float(cov_mat[a, a])
+            else:
+                v_diff = float(cov_mat[a, a] + cov_mat[b, b] - 2.0 * cov_mat[a, b])
+            se_d = math.sqrt(max(1e-12, v_diff))
+            t_d = diff / se_d
+            p_d = float(2.0 * sp_stats.t.sf(abs(t_d), df_resid))
+            pair_raw.append((grp_levels[a], grp_levels[b], diff, se_d, t_d, p_d))
+    adj_ps = multipletests([x[5] for x in pair_raw], method="holm")[1] if pair_raw else []
+
+    # Homogeneity of slopes check
+    slope_note = "No evaluado (sin covariables continuas)."
+    warnings: list[str] = []
+    if numeric_cov_cols and n > p_cols + (len(grp_levels) - 1) * len(numeric_cov_cols) + 2:
+        int_cols = []
+        for gc in G_dum.columns:
+            for nc in numeric_cov_cols:
+                int_cols.append((G_dum[gc] * X_cov[nc]).rename(f"{gc}_x_{nc}"))
+        X_int = pd.concat([X_full, *int_cols], axis=1)
+        int_model = sm.OLS(y_arr, X_int).fit()
+        df_int = len(int_cols)
+        df_int_res = max(1, int(int_model.df_resid))
+        ss_int = max(0.0, rss_full - float(int_model.ssr))
+        ms_int_res = float(int_model.ssr) / df_int_res
+        f_int = (ss_int / df_int) / ms_int_res if ms_int_res > 0 else 0.0
+        p_int = float(sp_stats.f.sf(f_int, df_int, df_int_res))
+        if p_int < 0.05:
+            warnings.append(f"Pendientes de regresión heterogéneas (interacción Grupo × Covariable p={fp(p_int)}).")
+        slope_note = f"Homogeneidad de pendientes (Grupo × Covariables): F({df_int}, {df_int_res}) = {rn(f_int, 2)}, p = {fp(p_int)} → {'⚠ Pendientes heterogéneas (considera incluir interacción).' if p_int < 0.05 else 'Supuesto compatible (p ≥ 0.05).'}"
+
+    citations = build_library_citations([
+        ("statsmodels", "ANCOVA Tipo III, medias marginales ajustadas e interacción de pendientes (statsmodels.api.OLS, multipletests)"),
+        ("scipy", "Distribución F y t para contrastes ajustados (scipy.stats)"),
+    ])
+    return {
+        "result": {
+            "test": "ancova",
+            "title": f"ANCOVA ({outcome} ~ {group} + {' + '.join(covariates)})",
+            "summary": f"ANCOVA (N={n}): efecto ajustado de {group} F({df_group}, {df_resid}) = {rn(f_group, 2)}, p = {fp(p_group)}, η² parcial = {rn(eta2_group, 3)}. {slope_note}",
+            "tables": [
+                {"title": "Tabla ANCOVA (Sumas de Cuadrados Tipo III)", "columns": ["Fuente", "gl", "SC", "MC", "F", "p", "η² parcial"], "rows": anova_rows, "note": slope_note},
+                {
+                    "title": "Medias marginales ajustadas vs. medias brutas",
+                    "columns": ["Grupo", "N", "Media bruta (DE)", "Media ajustada", "EE", "IC 95% media ajustada"],
+                    "rows": [[e["level"], e["n"], f"{rn(e['raw_m'], 2)} ({rn(e['raw_sd'], 2)})", rn(e["adj_m"], 3), rn(e["se"], 3), f"{rn(e['lo'], 3)} – {rn(e['hi'], 3)}"] for e in emm_vals],
+                    "note": "Medias ajustadas evaluadas en el promedio global de las covariables de ajuste.",
+                },
+                {
+                    "title": "Comparaciones pareadas sobre medias ajustadas (Holm)",
+                    "columns": ["Contraste", "Diferencia ajustada", "EE", "t", "p bruta", "p ajustada (Holm)"],
+                    "rows": [[f"{r[0]} − {r[1]}", rn(r[2], 3), rn(r[3], 3), rn(r[4], 3), fp(r[5]), fp(float(adj_ps[idx]))] for idx, r in enumerate(pair_raw)],
+                    "note": "",
+                },
+            ],
+            "charts": [{
+                "type": "bar",
+                "title": f"Medias brutas vs. ajustadas por {group}",
+                "x": "grupo",
+                "series": ["Media bruta", "Media ajustada"],
+                "data": [{"grupo": e["level"], "Media bruta": rn(e["raw_m"], 3), "Media ajustada": rn(e["adj_m"], 3)} for e in emm_vals],
+                "meta": {},
+            }],
+        },
+        "citations": citations,
+        "warnings": warnings,
+    }
+
+
+def run_pca(rows: list[dict[str, Any]], params: dict[str, Any], var_map: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    vars_list: list[str] = params["vars"]
+    scale_vars = bool(params.get("scale", True))
+    grp_col = params.get("group") or ""
+    if len(vars_list) < 2:
+        raise WorkerStatsError("El Análisis de Componentes Principales (PCA) requiere al menos 2 variables.")
+
+    series_list = [extract_aligned_series(rows, v, var_map) for v in vars_list]
+    complete, labels = [], []
+    for i, r in enumerate(rows):
+        if all(s[i] is not None for s in series_list):
+            complete.append([float(s[i]) for s in series_list])
+            labels.append(str(to_lbl(r.get(grp_col)) or f"Obs {i + 1}") if grp_col else f"Obs {i + 1}")
+    if len(complete) < 3:
+        raise WorkerStatsError("Se requieren al menos 3 observaciones completas para ejecutar PCA.")
+
+    X_raw = np.asarray(complete, dtype=float)
+    sds = np.std(X_raw, axis=0, ddof=1)
+    keep_mask = np.isfinite(sds) & (sds > 1e-10)
+    active_vars = [v for v, k in zip(vars_list, keep_mask) if k]
+    if len(active_vars) < 2:
+        raise WorkerStatsError("Se necesitan al menos 2 variables con varianza distinta de cero para PCA.")
+
+    X_active = X_raw[:, keep_mask]
+    n, p = X_active.shape
+    means = np.mean(X_active, axis=0)
+    sds_act = np.std(X_active, axis=0, ddof=1)
+    Z_corr = (X_active - means) / sds_act
+    Z = Z_corr if scale_vars else (X_active - means)
+
+    R = np.corrcoef(Z_corr, rowvar=False)
+    target_mat = R if scale_vars else np.cov(Z, rowvar=False, ddof=1)
+    eigvals, eigvecs = np.linalg.eigh(target_mat)
+    idx_desc = np.argsort(eigvals)[::-1]
+    eigvals = np.maximum(0.0, eigvals[idx_desc])
+    eigvecs = eigvecs[:, idx_desc]
+    for pc in range(p):
+        max_i = int(np.argmax(np.abs(eigvecs[:, pc])))
+        if eigvecs[max_i, pc] < 0:
+            eigvecs[:, pc] *= -1.0
+
+    total_var = max(1e-12, float(np.sum(eigvals)))
+    eig_corr = eigvals if scale_vars else np.maximum(1e-10, np.linalg.eigvalsh(R)[::-1])
+    log_det_r = float(np.sum(np.log(np.maximum(1e-10, eig_corr))))
+    bartlett_chi2 = max(0.0, -(n - 1.0 - (2.0 * p + 5.0) / 6.0) * log_det_r)
+    bartlett_df = int(p * (p - 1) / 2)
+    bartlett_p = float(sp_stats.chi2.sf(bartlett_chi2, bartlett_df))
+
+    kmo_val: float | None = None
+    try:
+        P_inv = np.linalg.pinv(R + np.eye(p) * 1e-6)
+        sum_r2, sum_q2 = 0.0, 0.0
+        for i in range(p):
+            for j in range(i + 1, p):
+                sum_r2 += float(R[i, j] ** 2)
+                qij = -P_inv[i, j] / math.sqrt(max(1e-12, float(P_inv[i, i] * P_inv[j, j])))
+                sum_q2 += float(qij ** 2)
+        if sum_r2 + sum_q2 > 0:
+            kmo_val = sum_r2 / (sum_r2 + sum_q2)
+    except Exception:
+        pass
+
+    kaiser_cnt = max(1, int(np.sum(eigvals > (1.0 if scale_vars else total_var / p))))
+    n_show = min(p, 4)
+    scree_rows, scree_chart = [], []
+    cum = 0.0
+    for idx, lam in enumerate(eigvals):
+        pct = 100.0 * float(lam) / total_var
+        cum += pct
+        scree_rows.append([f"CP{idx + 1}", rn(float(lam), 3), f"{rn(pct, 2)}%", f"{rn(cum, 2)}%"])
+        scree_chart.append({"componente": f"CP{idx + 1}", "Varianza (%)": rn(pct, 2)})
+
+    loading_rows = []
+    for i, vn in enumerate(active_vars):
+        loads = []
+        for pc in range(n_show):
+            sd_t = 1.0 if scale_vars else float(sds_act[i])
+            c_load = (float(eigvecs[i, pc]) * math.sqrt(max(0.0, float(eigvals[pc])))) / max(1e-9, sd_t)
+            loads.append(max(-1.0, min(1.0, c_load)))
+        h2 = sum(l * l for l in loads[:max(2, min(kaiser_cnt, len(loads)))])
+        loading_rows.append([vn, *[rn(l, 3) for l in loads], rn(min(1.0, h2), 3)])
+
+    scores = Z @ eigvecs[:, :2]
+    pct1 = 100.0 * float(eigvals[0]) / total_var
+    pct2 = 100.0 * float(eigvals[1]) / total_var
+    kmo_lbl = "—" if kmo_val is None else f"{rn(kmo_val, 3)} ({'Meritoria' if kmo_val >= 0.8 else 'Aceptable' if kmo_val >= 0.6 else 'Baja < 0.60'})"
+
+    citations = build_library_citations([
+        ("numpy", "Descomposición espectral simétrica (numpy.linalg.eigh) para componentes principales, cargas y proyecciones"),
+        ("scipy", "Prueba de esfericidad de Bartlett (scipy.stats.chi2)"),
+    ])
+    return {
+        "result": {
+            "test": "pca",
+            "title": f"Análisis de Componentes Principales (PCA · {'Correlación Z' if scale_vars else 'Covarianza'})",
+            "summary": f"PCA ({n} obs, {p} vars): CP1+CP2 explican {rn(pct1 + pct2, 1)}% de la varianza; KMO = {rn(kmo_val, 3) if kmo_val is not None else '—'}, Bartlett p = {fp(bartlett_p)}.",
+            "tables": [
+                {"title": "Adecuación muestral y esfericidad", "columns": ["N", "Variables", "Índice KMO", "Esfericidad de Bartlett (χ²)", "gl", "p (Bartlett)", "Componentes Kaiser (λ>1)"], "rows": [[n, p, kmo_lbl, rn(bartlett_chi2, 2), bartlett_df, fp(bartlett_p), kaiser_cnt]], "note": "Bartlett p < 0.05 y KMO ≥ 0.60 respaldan reducción dimensional mediante PCA."},
+                {"title": "Varianza explicada (Autovalores / Scree)", "columns": ["Componente", "Autovalor (λ)", "% Varianza", "% Acumulado"], "rows": scree_rows, "note": ""},
+                {"title": "Matriz de cargas factoriales (correlación variable–componente) y comunalidad h²", "columns": ["Variable", *[f"CP{idx + 1}" for idx in range(n_show)], "Comunalidad (h²)"], "rows": loading_rows, "note": "Cargas |r| ≥ 0.40 suelen considerarse relevantes para interpretar cada componente."},
+            ],
+            "charts": [
+                {"type": "bar", "title": "Gráfico de sedimentación (Scree Plot)", "x": "componente", "series": ["Varianza (%)"], "data": scree_chart, "meta": {}},
+                {"type": "scatter", "title": f"Proyección de observaciones en CP1 ({rn(pct1, 1)}%) vs CP2 ({rn(pct2, 1)}%)", "x": "x", "series": ["y"], "data": [{"x": rn(float(scores[i, 0]), 3), "y": rn(float(scores[i, 1]), 3), "label": labels[i]} for i in range(min(800, n))], "meta": {"xlabel": f"CP1 ({rn(pct1, 1)}%)", "ylabel": f"CP2 ({rn(pct2, 1)}%)", "refZero": True}},
+            ],
+        },
+        "citations": citations,
+        "warnings": [],
+    }
+
+
+def run_ordinal_logreg(rows: list[dict[str, Any]], params: dict[str, Any], var_map: dict[str, dict[str, Any]], options: dict[str, Any]) -> dict[str, Any]:
+    from statsmodels.miscmodels.ordinal_model import OrderedModel
+
+    outcome, predictors = params["outcome"], params["predictors"]
+    if not predictors:
+        raise WorkerStatsError("Selecciona al menos una variable predictora para la regresión ordinal.")
+
+    out_meta = var_map.get(outcome, {}) or {}
+    raw_levels = [to_lbl(r.get(outcome)) for r in rows]
+    uniq_levels = [x for x in dict.fromkeys(raw_levels) if x is not None]
+    ordered_levels = [lv for lv in (out_meta.get("levels") or sorted(uniq_levels)) if lv in set(uniq_levels)]
+    if len(ordered_levels) < 3:
+        raise WorkerStatsError(f"La regresión logística ordinal requiere ≥ 3 niveles ordenados en '{outcome}' (detectados: {len(ordered_levels)}).")
+
+    recs = []
+    for r in rows:
+        y_lbl = to_lbl(r.get(outcome))
+        if y_lbl is None or y_lbl not in ordered_levels:
+            continue
+        item: dict[str, Any] = {"__y__": ordered_levels.index(y_lbl)}
+        ok = True
+        for pv in predictors:
+            ptype = var_map.get(pv, {}).get("type", "numeric")
+            if ptype in ("categorical", "binary"):
+                lbl = to_lbl(r.get(pv))
+                if lbl is None:
+                    ok = False
+                    break
+                item[pv] = lbl
+            else:
+                num = to_num(r.get(pv)) if ptype == "numeric" else None
+                if ptype == "ordinal":
+                    num_s = extract_aligned_series([r], pv, var_map)[0]
+                    num = float(num_s) if num_s is not None else None
+                if num is None:
+                    ok = False
+                    break
+                item[pv] = num
+        if ok:
+            recs.append(item)
+
+    df = pd.DataFrame(recs)
+    K = len(ordered_levels)
+    M = K - 1
+    if len(df) < len(predictors) + M + 4:
+        raise WorkerStatsError("Insuficientes observaciones completas para ajustar regresión logística ordinal.")
+
+    X_parts = []
+    for pv in predictors:
+        ptype = var_map.get(pv, {}).get("type", "numeric")
+        if ptype in ("categorical", "binary"):
+            cats = (var_map.get(pv, {}) or {}).get("levels") or sorted(df[pv].astype(str).unique().tolist())
+            cats_present = [c for c in cats if c in set(df[pv].astype(str).unique())]
+            if len(cats_present) < 2:
+                raise WorkerStatsError(f"El predictor '{pv}' necesita al menos 2 categorías.")
+            cat_s = pd.Categorical(df[pv].astype(str), categories=cats_present)
+            X_parts.append(pd.get_dummies(cat_s, prefix=pv, prefix_sep=": ", drop_first=True, dtype=float))
+        else:
+            X_parts.append(df[[pv]].astype(float))
+
+    X = pd.concat(X_parts, axis=1)
+    y_arr = df["__y__"].to_numpy(dtype=int)
+    n, p = X.shape
+
+    mod = OrderedModel(y_arr, X, distr="logit")
+    res = mod.fit(method="bfgs", disp=False, maxiter=200)
+
+    # Null log-likelihood (intercepts only)
+    counts = np.bincount(y_arr, minlength=K)
+    ll_null = float(sum(c * math.log(c / n) for c in counts if c > 0))
+    ll_model = float(res.llf)
+    pseudo_r2 = max(0.0, 1.0 - ll_model / ll_null) if ll_null != 0 else 0.0
+    lr_chi2 = max(0.0, 2.0 * (ll_model - ll_null))
+    lr_p = float(sp_stats.chi2.sf(lr_chi2, p))
+    aic = float(res.aic)
+
+    probs = np.asarray(mod.predict(res.params, exog=X), dtype=float)
+    acc_pct = 100.0 * float(np.mean(np.argmax(probs, axis=1) == y_arr))
+    beta_hat = res.params.iloc[:p].to_numpy(dtype=float)
+    scores = X.to_numpy(dtype=float) @ beta_hat
+
+    concordant = discordant = tied = 0
+    for i in range(n):
+        for j in range(i + 1, n):
+            if y_arr[i] == y_arr[j]:
+                continue
+            dy = int(y_arr[i] - y_arr[j])
+            ds = float(scores[i] - scores[j])
+            if abs(ds) < 1e-12:
+                tied += 1
+            elif dy * ds > 0:
+                concordant += 1
+            else:
+                discordant += 1
+    tot_pairs = concordant + discordant + tied
+    c_index = (concordant + 0.5 * tied) / tot_pairs if tot_pairs > 0 else 0.5
+
+    ci = res.conf_int(alpha=options.get("alpha", 0.05))
+    coef_rows, or_chart = [], []
+    for idx, t in enumerate(X.columns):
+        b = float(res.params.iloc[idx])
+        se = float(res.bse.iloc[idx])
+        z = float(res.tvalues.iloc[idx])
+        pv = float(res.pvalues.iloc[idx])
+        or_v = math.exp(min(20.0, max(-20.0, b)))
+        lo = math.exp(min(20.0, max(-20.0, float(ci.iloc[idx, 0]))))
+        hi = math.exp(min(20.0, max(-20.0, float(ci.iloc[idx, 1]))))
+        coef_rows.append([str(t), rn(b, 4), rn(se, 4), rn(z, 3), fp(pv), rn(or_v, 3), f"{rn(lo, 3)} – {rn(hi, 3)}"])
+        or_chart.append({"category": str(t), "OR": rn(or_v, 3)})
+
+    thresh_vals = mod.transform_threshold_params(res.params.iloc[p:].to_numpy(dtype=float))[1:-1]
+    cut_rows = []
+    for m in range(M):
+        a_val = float(thresh_vals[m])
+        se_a = float(res.bse.iloc[p + m]) if m == 0 else None
+        cut_rows.append([f"{ordered_levels[m]} | {ordered_levels[m + 1]}", rn(a_val, 4), rn(se_a, 4) if se_a is not None else "—", rn(a_val / se_a, 3) if se_a else "—", fp(float(res.pvalues.iloc[p])) if m == 0 else "—"])
+
+    citations = build_library_citations([
+        ("statsmodels", "Regresión logística ordinal de odds proporcionales (statsmodels.miscmodels.ordinal_model.OrderedModel)"),
+        ("scipy", "Prueba de razón de verosimilitudes (scipy.stats.chi2)"),
+    ])
+    return {
+        "result": {
+            "test": "ordinal_logreg",
+            "title": f"Regresión logística ordinal (Odds Proporcionales): {outcome}",
+            "summary": f"Regresión ordinal (N={n}, {K} niveles): Pseudo R² = {rn(pseudo_r2, 3)}, C-index = {rn(c_index, 3)}, χ²(LR) = {rn(lr_chi2, 2)}, p = {fp(lr_p)}.",
+            "tables": [
+                {"title": "Ajuste global y discriminación ordinal", "columns": ["N", "Niveles", "Log-Verosimilitud", "Pseudo R² (McFadden)", "χ² (LR)", "p (LR)", "AIC", "C-index", "Exactitud"], "rows": [[n, K, rn(ll_model, 2), rn(pseudo_r2, 3), rn(lr_chi2, 2), fp(lr_p), rn(aic, 1), rn(c_index, 3), f"{rn(acc_pct, 1)}%"]], "note": f"Orden evaluado: {' < '.join(ordered_levels)}."},
+                {"title": "Coeficientes (Odds Ratios Proporcionales ajustados)", "columns": ["Término", "β", "EE", "z", "p", "OR proporcional", "IC 95% OR"], "rows": coef_rows, "note": "OR > 1 indica mayor probabilidad acumulada de situarse en categorías superiores del desenlace."},
+                {"title": "Puntos de corte / umbrales acumulados (α)", "columns": ["Umbral", "Estimación α", "EE", "z", "p"], "rows": cut_rows, "note": "Modelo de logit acumulado: P(Y ≤ k | X) = logit⁻¹(α_k − Xβ)."},
+            ],
+            "charts": [{"type": "bar", "title": "Odds Ratios proporcionales ajustados", "x": "category", "series": ["OR"], "data": or_chart, "meta": {"refline": 1}}],
+        },
+        "citations": citations,
+        "warnings": [],
+    }
+
